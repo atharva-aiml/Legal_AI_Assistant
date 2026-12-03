@@ -7,8 +7,22 @@ import { NextRequest, NextResponse } from "next/server";
 const SESSION_COOKIE = "session";
 const PUBLIC_PATHS = ["/login", "/register"];
 
+// Vouches to the backend that this request really came through our /api
+// proxy, so it may believe the client IP in X-Forwarded-For (which Vercel
+// sets itself) for per-IP rate limits — backend-python's TRUSTED_PROXY_SECRET
+// must hold the same value. Server-only: never NEXT_PUBLIC_.
+const PROXY_SECRET = process.env.BACKEND_PROXY_SECRET;
+const PROXY_SECRET_HEADER = "x-frontend-proxy-secret";
+
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+
+  if (pathname.startsWith("/api/")) {
+    if (!PROXY_SECRET) return NextResponse.next();
+    const headers = new Headers(req.headers);
+    headers.set(PROXY_SECRET_HEADER, PROXY_SECRET);
+    return NextResponse.next({ request: { headers } });
+  }
 
   const isPublic =
     PUBLIC_PATHS.includes(pathname) ||

@@ -2,7 +2,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.application.matter_service import MatterHasOpenDeadlinesError
 from app.domain.client import InvalidClientError
@@ -25,20 +25,21 @@ from app.web.api.common import (
 router = APIRouter(prefix="/api")
 
 
+# Abuse ceilings far above any real value (exceeding one is a framework-level 400).
 class ClientRequest(BaseModel):
-    name: str | None = None
-    contact_email: str | None = None
-    contact_phone: str | None = None
-    notes: str | None = None
+    name: str | None = Field(None, max_length=200)
+    contact_email: str | None = Field(None, max_length=320)
+    contact_phone: str | None = Field(None, max_length=50)
+    notes: str | None = Field(None, max_length=20_000)
 
 
 class CreateMatterRequest(BaseModel):
-    client_id: str | None = None
-    title: str | None = None
+    client_id: str | None = Field(None, max_length=64)
+    title: str | None = Field(None, max_length=500)
 
 
 class RenameMatterRequest(BaseModel):
-    title: str | None = None
+    title: str | None = Field(None, max_length=500)
 
 
 # ---------------------------------------------------------------- clients

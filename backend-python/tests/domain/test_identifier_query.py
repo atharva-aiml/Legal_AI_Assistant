@@ -50,3 +50,11 @@ def test_clause_is_a_known_gap_not_yet_recognized():
     # Deliberate scope limit (see identifier_query.py docstring): no
     # clause_number column exists to exact-match against yet.
     assert extract_identifier_refs("what is clause 7.2 about") == []
+
+
+def test_refs_are_bounded_and_absurd_numbers_are_ignored():
+    from app.domain.identifier_query import MAX_REFS, extract_identifier_refs
+
+    flood = " ".join(f"page {n}" for n in range(1, 500))
+    assert len(extract_identifier_refs(flood)) == MAX_REFS
+    assert extract_identifier_refs("page " + "9" * 5000) == []  # would overflow page_number / int()

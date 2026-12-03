@@ -105,6 +105,26 @@ def test_changes_the_password_when_the_current_password_is_correct(service):
         service.login("ada@example.com", "password1")
 
 
+def test_a_password_change_signs_out_every_other_session_but_keeps_the_callers(service):
+    current = service.register("Ada", "ada@example.com", "password1")
+    other_device = service.login("ada@example.com", "password1")
+    someone_else = service.register("Bob", "bob@example.com", "password1")
+
+    service.change_password(current.lawyer.id, "password1", "password2", keep_session_token=current.raw_session_token)
+
+    assert service.resolve_session(current.raw_session_token) == current.lawyer
+    assert service.resolve_session(other_device.raw_session_token) is None
+    assert service.resolve_session(someone_else.raw_session_token) == someone_else.lawyer
+
+
+def test_a_wrong_current_password_revokes_nothing(service):
+    current = service.register("Ada", "ada@example.com", "password1")
+    other_device = service.login("ada@example.com", "password1")
+    with pytest.raises(IncorrectPasswordError):
+        service.change_password(current.lawyer.id, "nope-nope", "password2", keep_session_token=current.raw_session_token)
+    assert service.resolve_session(other_device.raw_session_token) == other_device.lawyer
+
+
 def test_rejects_a_change_with_the_wrong_current_password(service):
     lawyer = service.register("Ada", "ada@example.com", "password1").lawyer
     with pytest.raises(IncorrectPasswordError):

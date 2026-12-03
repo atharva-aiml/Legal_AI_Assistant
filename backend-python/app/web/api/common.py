@@ -7,6 +7,7 @@ handled error, Spring's `{ timestamp, status, error, path }` for framework-level
 4xx/5xx (bad UUIDs, missing params, unknown routes), ISO-8601 instants with a
 trailing `Z`, and Tomcat's Set-Cookie attribute order."""
 
+import hmac
 import re
 import uuid
 from datetime import date, datetime, timezone
@@ -27,7 +28,7 @@ from app.domain.lawyer import Lawyer, LawyerPreferences
 from app.domain.matter import Matter
 from app.domain.notification import Notification
 from app.domain.template import Template
-from app.infrastructure.config import SECURE_COOKIES
+from app.infrastructure.config import PROXY_SECRET_HEADER, SECURE_COOKIES, TRUSTED_PROXY_SECRET
 from app.web.api import container
 
 # ---------------------------------------------------------------- errors
@@ -48,6 +49,37 @@ def not_found(message: str) -> JSONResponse:
 
 def validation(message: str) -> JSONResponse:
     return api_error(400, "VALIDATION", message)
+
+
+def too_many_requests(retry_after: float) -> JSONResponse:
+    seconds = max(1, int(retry_after + 0.999))
+    response = api_error(429, "RATE_LIMITED", f"Too many attempts — try again in {seconds} seconds.")
+    response.headers["retry-after"] = str(seconds)
+    return response
+
+
+def client_ip(request: Request) -> str:
+    """The caller's IP, the key for every per-IP rate limit.
+
+    Without TRUSTED_PROXY_SECRET it's uvicorn's --proxy-headers answer: the
+    leftmost X-Forwarded-For entry — right behind Vercel (which overwrites the
+    header), spoofable by a direct *.run.app caller. With it, the leftmost entry
+    is believed only when the frontend vouched for it; otherwise the rightmost,
+    which Google's front end appends itself and the caller can't forge."""
+    peer = request.client.host if request.client else "unknown"
+    if not TRUSTED_PROXY_SECRET:
+        return peer
+    forwarded = [h.strip() for h in ",".join(request.headers.getlist("x-forwarded-for")).split(",") if h.strip()]
+    if not forwarded:
+        return peer
+    vouched = hmac.compare_digest(request.headers.get(PROXY_SECRET_HEADER, "").encode(), TRUSTED_PROXY_SECRET.encode())
+    return forwarded[0] if vouched else forwarded[-1]
+
+
+def rate_limit(*checks) -> JSONResponse | None:
+    """`(limiter, key)` pairs from `container.rate_limits` -> a 429 response, or None if allowed."""
+    retry_after = container.rate_limits.check(*checks)
+    return None if retry_after is None else too_many_requests(retry_after)
 
 
 def framework_error(status: int, path: str) -> JSONResponse:

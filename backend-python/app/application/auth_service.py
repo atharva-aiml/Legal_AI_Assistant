@@ -118,8 +118,12 @@ class AuthService:
             raise RuntimeError(f"Lawyer {lawyer_id} not found for an already-authenticated session.")
         return updated
 
-    def change_password(self, lawyer_id: str, current_password: str | None, new_password: str | None) -> None:
-        """I-51: re-verifies the current password before a new one is ever hashed and stored."""
+    def change_password(
+        self, lawyer_id: str, current_password: str | None, new_password: str | None, keep_session_token: str | None = None
+    ) -> None:
+        """I-51: re-verifies the current password before a new one is ever hashed
+        and stored, then revokes every session except `keep_session_token` (the
+        caller's own) — anyone else signed in with the old password is out."""
         found = self.lawyers.find_by_id_with_hash(lawyer_id)
         if found is None:
             raise RuntimeError(f"Lawyer {lawyer_id} not found for an already-authenticated session.")
@@ -129,6 +133,8 @@ class AuthService:
 
         validated = Lawyer.validate_new_password(new_password)
         self.lawyers.update_password(lawyer_id, self.password_hasher.hash(validated))
+        keep_hash = SessionToken.hash(keep_session_token) if keep_session_token else None
+        self.sessions.delete_all_for_lawyer_except(lawyer_id, keep_hash)
 
     def _issue_session(self, lawyer_id: str) -> str:
         raw = SessionToken.generate_raw_token()

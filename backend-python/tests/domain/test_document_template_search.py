@@ -150,3 +150,36 @@ def test_recent_search_query_is_trimmed_and_blank_rejected():
     for blank in (None, "", "  "):
         with pytest.raises(InvalidSearchError):
             RecentSearch.validate_query(blank)
+
+
+# ---------------------------------------------------------------- download names (live probe, 2026-12-01)
+
+
+def _doc(file_name: str, mime_type: str = "application/pdf"):
+    from datetime import datetime, timezone
+
+    from app.domain.document import Document, DocumentStatus
+
+    return Document("d", "m", "u", file_name, "k", mime_type, 1, DocumentStatus.ready, False, None, None, datetime.now(timezone.utc))
+
+
+@pytest.mark.parametrize(
+    "file_name, mime_type, expected",
+    [
+        ("lease.pdf", "application/pdf", "lease.pdf"),
+        ("Report.PDF", "application/pdf", "Report.PDF"),
+        ("scan.jpeg", "image/jpeg", "scan.jpeg"),
+        ("NDA.txt", "text/plain", "NDA.txt"),
+        ("photo", "image/png", "photo.png"),
+        ("invoice.html", "application/pdf", "invoice.html.pdf"),
+        ("brief.pdf.exe", "application/pdf", "brief.pdf.exe.pdf"),
+        ('a"; filename*=x.html', "application/pdf", "a_; filename_=x.html.pdf"),
+        (r"C:\dir\f.pdf", "application/pdf", "C__dir_f.pdf"),
+        ("x\r\nSet-Cookie: a=b.pdf", "application/pdf", "x__Set-Cookie_ a=b.pdf"),
+        ("a%2e.html", "application/pdf", "a_2e.html.pdf"),
+        ("..", "application/pdf", "document.pdf"),
+        ("résumé.pdf", "application/pdf", "résumé.pdf"),
+    ],
+)
+def test_download_name_is_header_safe_and_matches_the_content_type(file_name, mime_type, expected):
+    assert _doc(file_name, mime_type).download_name() == expected

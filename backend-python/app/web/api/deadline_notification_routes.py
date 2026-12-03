@@ -2,7 +2,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.domain.deadline import DeadlinePriority, DeadlineStatus, InvalidDeadlineError
 from app.web.api import container
@@ -21,19 +21,19 @@ router = APIRouter(prefix="/api")
 
 
 class CreateDeadlineRequest(BaseModel):
-    title: str | None = None
-    dueDate: str | None = None
-    priority: str | None = None
+    title: str | None = Field(None, max_length=500)
+    dueDate: str | None = Field(None, max_length=32)
+    priority: str | None = Field(None, max_length=32)
     notificationLeadDays: int | None = None
 
 
 class UpdateDeadlineRequest(BaseModel):
     """All fields optional — PATCH semantics, omitted fields keep their current value."""
 
-    title: str | None = None
-    dueDate: str | None = None
-    status: str | None = None
-    priority: str | None = None
+    title: str | None = Field(None, max_length=500)
+    dueDate: str | None = Field(None, max_length=32)
+    status: str | None = Field(None, max_length=32)
+    priority: str | None = Field(None, max_length=32)
     notificationLeadDays: int | None = None
 
 

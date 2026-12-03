@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 
 from app.infrastructure.config import STORAGE_DIR
@@ -33,8 +34,17 @@ class LocalFilesystemStorage:
 
 
 def _extension_of(file_name: str | None) -> str:
-    """Everything from the last '.', e.g. ".pdf" — or "" when there's no dot."""
+    """Everything from the last '.', e.g. ".pdf" — or "" when there's no dot,
+    or when it isn't a plain short alphanumeric extension. The file name is
+    client-controlled; a "/", "\\" or ":" here would land in a filesystem path
+    (a sub-directory, or an NTFS alternate data stream on Windows)."""
     if not file_name:
         return ""
     dot = file_name.rfind(".")
-    return file_name[dot:] if dot >= 0 else ""
+    extension = file_name[dot:] if dot >= 0 else ""
+    if not _SAFE_EXTENSION.fullmatch(extension):
+        return ""
+    return extension
+
+
+_SAFE_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,10}")

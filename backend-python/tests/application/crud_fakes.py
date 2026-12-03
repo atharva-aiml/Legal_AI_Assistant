@@ -102,6 +102,11 @@ class InMemorySessionRepository:
     def delete_by_token_hash(self, token_hash):
         self.sessions.pop(token_hash, None)
 
+    def delete_all_for_lawyer_except(self, lawyer_id, keep_token_hash):
+        for token_hash, (owner, _) in list(self.sessions.items()):
+            if owner == lawyer_id and token_hash != keep_token_hash:
+                del self.sessions[token_hash]
+
 
 class PlainTextPasswordHasher:
     """Reversible stand-in for bcrypt — the hashing algorithm isn't what these tests are about."""

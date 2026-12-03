@@ -7,7 +7,9 @@ services:
       POSTGRES_USER: legal_ai
       POSTGRES_PASSWORD: legal_ai_dev_password
     ports:
-      - "5432:5432"
+      # Loopback only: the dev password is public (it is in this repo), so the
+      # database must not be reachable from the LAN / Wi-Fi network.
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
 

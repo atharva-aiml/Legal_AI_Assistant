@@ -92,6 +92,13 @@ class SqlSessionRepository:
         with connection() as conn:
             conn.execute(text("DELETE FROM sessions WHERE token_hash = :token_hash"), {"token_hash": token_hash})
 
+    def delete_all_for_lawyer_except(self, lawyer_id: str, keep_token_hash: str | None) -> None:
+        with connection() as conn:
+            conn.execute(
+                text("DELETE FROM sessions WHERE lawyer_id = :lawyer_id AND token_hash IS DISTINCT FROM :keep"),
+                {"lawyer_id": lawyer_id, "keep": keep_token_hash},
+            )
+
 
 class SqlLawyerPreferencesRepository:
     def find_by_lawyer_id(self, lawyer_id: str) -> LawyerPreferences | None:

@@ -130,21 +130,33 @@ def test_upload_rejects_an_unsupported_type_before_any_storage_io(env):
     assert env.storage.files == {} and env.trigger.triggered == []
 
 
+@pytest.mark.parametrize(
+    "file_name, mime_type",
+    [("evil.pdf", "application/pdf"), ("evil.png", "image/png"), ("evil.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")],
+)
+def test_upload_rejects_content_that_isnt_what_its_mime_type_claims(env, file_name, mime_type):
+    """The MIME type is client-controlled: an HTML/script payload labelled as a
+    PDF or image never reaches storage."""
+    with pytest.raises(InvalidDocumentError, match="contents don't match"):
+        env.document_service.upload(env.matter.id, "lawyer", file_name, mime_type, b"<html><script>alert(1)</script></html>")
+    assert env.storage.files == {} and env.trigger.triggered == []
+
+
 def test_lists_documents_for_a_matter_and_get_is_none_for_unknown(env):
-    doc = env.document_service.upload(env.matter.id, "lawyer", "a.pdf", "application/pdf", b"x")
+    doc = env.document_service.upload(env.matter.id, "lawyer", "a.pdf", "application/pdf", b"%PDF-1.4")
     assert [d.id for d in env.document_service.list(FIRM, env.matter.id)] == [doc.id]
     assert env.document_service.get(FIRM, "nope") is None
     assert env.document_service.get(OTHER_FIRM, doc.id) is None
 
 
 def test_download_returns_the_exact_stored_bytes(env):
-    doc = env.document_service.upload(env.matter.id, "lawyer", "a.pdf", "application/pdf", b"\x00\x01bytes")
-    assert env.document_service.download(FIRM, doc.id) == b"\x00\x01bytes"
+    doc = env.document_service.upload(env.matter.id, "lawyer", "a.pdf", "application/pdf", b"%PDF-\x00\x01bytes")
+    assert env.document_service.download(FIRM, doc.id) == b"%PDF-\x00\x01bytes"
     assert env.document_service.download(OTHER_FIRM, doc.id) is None
 
 
 def test_delete_removes_file_and_row_and_is_false_for_unknown(env):
-    doc = env.document_service.upload(env.matter.id, "lawyer", "a.pdf", "application/pdf", b"x")
+    doc = env.document_service.upload(env.matter.id, "lawyer", "a.pdf", "application/pdf", b"%PDF-1.4")
     assert env.document_service.delete(OTHER_FIRM, doc.id) is False
     assert env.document_service.delete(FIRM, doc.id) is True
     assert env.storage.files == {} and env.documents.documents == {}
@@ -152,7 +164,7 @@ def test_delete_removes_file_and_row_and_is_false_for_unknown(env):
 
 
 def test_delete_is_unrestricted_by_matter_status_explicit_user_decision(env):
-    doc = env.document_service.upload(env.matter.id, "lawyer", "a.pdf", "application/pdf", b"x")
+    doc = env.document_service.upload(env.matter.id, "lawyer", "a.pdf", "application/pdf", b"%PDF-1.4")
     env.matters.close(FIRM, env.matter.id)
     assert env.document_service.delete(FIRM, doc.id) is True
 

@@ -1,7 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.application.matter_chat_service import (
     AssistantUnavailableError,
@@ -20,6 +20,7 @@ from app.web.api.common import (
     not_found,
     parse_date,
     pin_json,
+    rate_limit,
     require_json,
     resolve_lawyer,
     unauthenticated,
@@ -30,7 +31,8 @@ router = APIRouter(prefix="/api")
 
 
 class QuestionRequest(BaseModel):
-    question: str | None = None
+    # The whole question goes to the LLM — cap it well above any real one.
+    question: str | None = Field(None, max_length=8_000)
 
 
 class PinRequest(BaseModel):
@@ -38,7 +40,7 @@ class PinRequest(BaseModel):
 
 
 class RecentSearchRequest(BaseModel):
-    query: str | None = None
+    query: str | None = Field(None, max_length=500)
 
 
 def _assistant_unavailable():
@@ -80,6 +82,9 @@ def ask(matter_id: uuid.UUID, body: QuestionRequest, request: Request):
         return error
     if not (body.question or "").strip():
         return validation("question is required")
+    limited = rate_limit((container.rate_limits.chat_per_lawyer, lawyer.id))
+    if limited:
+        return limited
     try:
         return chat_message_json(container.chat_service.ask(str(matter_id), lawyer.id, body.question))
     except NoReadyDocumentsError:
@@ -95,6 +100,9 @@ def edit_message(matter_id: uuid.UUID, message_id: uuid.UUID, body: QuestionRequ
         return error
     if not (body.question or "").strip():
         return validation("question is required")
+    limited = rate_limit((container.rate_limits.chat_per_lawyer, lawyer.id))
+    if limited:
+        return limited
     try:
         return chat_history_json(container.chat_service.edit_message(str(matter_id), str(message_id), lawyer.id, body.question))
     except ChatMessageNotFoundError:
@@ -139,10 +147,10 @@ def toggle_pin(matter_id: uuid.UUID, message_id: uuid.UUID, body: PinRequest, re
 @router.get("/search")
 def search(
     request: Request,
-    q: str | None = None,
-    status: str | None = None,
-    from_: str | None = Query(None, alias="from"),
-    to: str | None = None,
+    q: str | None = Query(None, max_length=500),
+    status: str | None = Query(None, max_length=32),
+    from_: str | None = Query(None, alias="from", max_length=32),
+    to: str | None = Query(None, max_length=32),
 ):
     """REQ-011: Clients and Matters by name, status and date, scoped to the caller's Firm (BR-008)."""
     from_date = parse_date(from_)

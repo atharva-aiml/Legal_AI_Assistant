@@ -17,7 +17,9 @@ from app.application.template_service import TemplateService
 from app.infrastructure.ai_bridges import InProcessChatGateway, InProcessIngestionTrigger
 from app.infrastructure.file_storage import LocalFilesystemStorage
 from app.infrastructure.notification_scheduler import NotificationScanScheduler
+from app.infrastructure.config import RATE_LIMIT_ENABLED
 from app.infrastructure.password_hasher import BcryptPasswordHasher
+from app.infrastructure.rate_limiter import RateLimits
 from app.infrastructure.persistence.auth_repositories import SqlLawyerPreferencesRepository, SqlLawyerRepository, SqlSessionRepository
 from app.infrastructure.persistence.client_matter_repositories import (
     SqlChatMessageRepository,
@@ -32,6 +34,7 @@ from app.infrastructure.persistence.search_repositories import SqlRecentSearchRe
 from app.infrastructure.persistence.template_repository import SqlTemplateRepository
 
 unit_of_work = SqlUnitOfWork()
+rate_limits = RateLimits(RATE_LIMIT_ENABLED)
 
 lawyer_repository = SqlLawyerRepository()
 preferences_repository = SqlLawyerPreferencesRepository()

@@ -9,3 +9,7 @@ next-env.d.ts
 # clerk configuration (can include secrets)
 /.clerk/
 uploads/
+
+# Python bytecode, anywhere in the repo
+__pycache__/
+*.pyc

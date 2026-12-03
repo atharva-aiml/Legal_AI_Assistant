@@ -8,16 +8,33 @@ import uuid
 from datetime import timedelta
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from app.domain.clock import utc_today
 from app.infrastructure.db import engine
 from app.main import app
-from app.web.api import container
+from app.infrastructure.config import PROXY_SECRET_HEADER
+from app.infrastructure.rate_limiter import RateLimits
+from app.web.api import common, container
 from tests.application.crud_fakes import RecordingIngestionTrigger
 
 TODAY = utc_today()
+
+
+@pytest.fixture(autouse=True)
+def no_rate_limits(monkeypatch):
+    """Every TestClient shares one client IP ("testclient"), so the real limits
+    would trip mid-suite. The rate-limit tests below opt back in."""
+    monkeypatch.setattr(container, "rate_limits", RateLimits(enabled=False))
+
+
+@pytest.fixture
+def rate_limits(monkeypatch):
+    limits = RateLimits(enabled=True)
+    monkeypatch.setattr(container, "rate_limits", limits)
+    return limits
 
 
 @pytest.fixture
@@ -192,3 +209,155 @@ def test_deleting_a_matter_with_branched_chat_history_cascades_regression(a, mat
         assert conn.execute(text("SELECT count(*) FROM citations WHERE chat_message_id = :a"), {"a": answer}).scalar_one() == 0
         assert conn.execute(text("SELECT count(*) FROM documents WHERE matter_id = :m"), {"m": mid}).scalar_one() == 0
     assert a.get(f"/api/matters/{mid}").status_code == 404
+
+
+# ---------------------------------------------------------------- security hardening
+
+
+PROXY_SECRET = "test-proxy-secret"
+
+
+@pytest.fixture
+def trusted_proxy(monkeypatch):
+    """TRUSTED_PROXY_SECRET set, as in production behind the Vercel proxy."""
+    monkeypatch.setattr(common, "TRUSTED_PROXY_SECRET", PROXY_SECRET)
+
+
+def _from_ip(ip: str, *, vouched: bool = True) -> TestClient:
+    """A client the backend sees as `ip` — forwarded by the (vouched-for) proxy."""
+    headers = {"x-forwarded-for": ip}
+    if vouched:
+        headers[PROXY_SECRET_HEADER] = PROXY_SECRET
+    return TestClient(app, headers=headers)
+
+
+def test_failed_logins_are_rate_limited_per_ip_and_account_with_a_retry_after(a, rate_limits, trusted_proxy):
+    email = a.get("/api/auth/me").json()["lawyer"]["email"]
+    guesser = _from_ip("198.51.100.1")
+    for _ in range(rate_limits.login_failures_per_ip_and_email.limit):
+        assert guesser.post("/api/auth/login", json={"email": email, "password": "wrong-guess"}).status_code == 401
+    blocked = guesser.post("/api/auth/login", json={"email": email.upper(), "password": "password1"})
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(blocked.headers["retry-after"]) > 0
+
+
+def test_a_strangers_failed_guesses_dont_lock_the_owner_out_regression(a, rate_limits, trusted_proxy):
+    """Counting every attempt per account let anyone lock a Lawyer out with 10
+    bad guesses (found by the live probe, 2026-12-01)."""
+    email = a.get("/api/auth/me").json()["lawyer"]["email"]
+    for i in range(12):
+        assert _from_ip(f"203.0.113.{i}").post("/api/auth/login", json={"email": email, "password": "wrong-guess"}).status_code == 401
+    assert _from_ip("192.0.2.50").post("/api/auth/login", json={"email": email, "password": "password1"}).status_code == 200
+
+
+def test_successful_logins_dont_use_up_the_accounts_failure_budget(a, rate_limits):
+    email = a.get("/api/auth/me").json()["lawyer"]["email"]
+    anon = TestClient(app)
+    for _ in range(rate_limits.login_failures_per_ip_and_email.limit + 2):
+        assert anon.post("/api/auth/login", json={"email": email, "password": "password1"}).status_code == 200
+
+
+def test_failed_logins_from_many_ips_are_capped_per_account(a, rate_limits, trusted_proxy):
+    email = a.get("/api/auth/me").json()["lawyer"]["email"]
+    for i in range(rate_limits.login_failures_per_email.limit):
+        _from_ip(f"10.1.{i // 250}.{i % 250}").post("/api/auth/login", json={"email": email, "password": "wrong-guess"})
+    assert _from_ip("10.2.0.1").post("/api/auth/login", json={"email": email, "password": "wrong-guess"}).status_code == 429
+
+
+def test_a_spoofed_x_forwarded_for_doesnt_buy_a_fresh_per_ip_budget_regression(rate_limits, trusted_proxy):
+    """A direct caller (not vouched for by the frontend proxy) used to get a
+    fresh per-IP budget per invented X-Forwarded-For value — 0 of 25 rotated
+    attempts were throttled in the live probe (2026-12-01). Unvouched, it's
+    keyed on the rightmost entry, which Google's front end appends itself."""
+    codes = [
+        TestClient(app, headers={"x-forwarded-for": f"203.0.113.{i}, 198.51.100.99"})
+        .post("/api/auth/login", json={"email": f"nobody{i}@test.example", "password": "x"})
+        .status_code
+        for i in range(rate_limits.login_per_ip.limit + 1)
+    ]
+    assert codes[-1] == 429
+
+
+@pytest.mark.parametrize(
+    "forwarded_for, vouch, expected",
+    [
+        ("203.0.113.7, 198.51.100.99", PROXY_SECRET, "203.0.113.7"),  # via the frontend proxy: the visitor
+        ("203.0.113.7, 198.51.100.99", None, "198.51.100.99"),  # direct: who Google's front end saw
+        ("203.0.113.7, 198.51.100.99", "wrong-secret", "198.51.100.99"),
+        (None, PROXY_SECRET, "testclient"),
+    ],
+)
+def test_client_ip_believes_forwarded_for_only_when_the_proxy_vouches(trusted_proxy, forwarded_for, vouch, expected):
+    headers = {k: v for k, v in (("x-forwarded-for", forwarded_for), (PROXY_SECRET_HEADER, vouch)) if v}
+    request = Request({"type": "http", "headers": [(k.encode(), v.encode()) for k, v in headers.items()], "client": ("testclient", 50000)})
+    assert common.client_ip(request) == expected
+
+
+def test_without_a_proxy_secret_client_ip_is_uvicorns_answer():
+    request = Request({"type": "http", "headers": [(b"x-forwarded-for", b"1.2.3.4")], "client": ("10.0.0.1", 1)})
+    assert common.client_ip(request) == "10.0.0.1"
+
+
+def test_register_and_the_email_check_are_rate_limited_per_ip(rate_limits):
+    anon = TestClient(app)
+    for _ in range(rate_limits.email_check_per_ip.limit):
+        assert anon.get("/api/auth/email-available", params={"email": "x@test.example"}).status_code == 200
+    assert anon.get("/api/auth/email-available", params={"email": "x@test.example"}).status_code == 429
+
+
+def test_a_password_change_signs_out_the_accounts_other_sessions(a):
+    email = a.get("/api/auth/me").json()["lawyer"]["email"]
+    other_device = TestClient(app)
+    assert other_device.post("/api/auth/login", json={"email": email, "password": "password1"}).status_code == 200
+    assert a.post("/api/auth/change-password", json={"currentPassword": "password1", "newPassword": "password2"}).status_code == 200
+    assert a.get("/api/auth/me").status_code == 200
+    assert other_device.get("/api/auth/me").status_code == 401
+
+
+def test_responses_carry_security_headers_and_api_docs_are_not_exposed(a):
+    res = a.get("/api/clients")
+    assert res.headers["x-content-type-options"] == "nosniff"
+    assert res.headers["x-frame-options"] == "DENY"
+    assert "frame-ancestors 'none'" in res.headers["content-security-policy"]
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert TestClient(app).get(path).status_code == 404
+
+
+def test_oversized_bodies_and_fields_are_rejected(a):
+    assert a.post("/api/clients", content=b"{" + b" " * (2 * 1024 * 1024) + b"}", headers={"content-type": "application/json"}).status_code == 413
+    assert a.post("/api/clients", json={"name": "x" * 201}).status_code == 400
+    assert TestClient(app).post("/api/auth/login", json={"email": "a@b.c", "password": "p" * 5000}).status_code == 400
+
+
+def test_an_upload_whose_bytes_dont_match_its_type_is_rejected(a, matter, trigger):
+    res = a.post(f"/api/matters/{matter['id']}/documents", files={"file": ("x.pdf", b"<html><script>alert(1)</script>", "application/pdf")})
+    assert res.status_code == 400 and res.json()["error"]["code"] == "VALIDATION"
+    assert trigger.triggered == []
+
+
+@pytest.mark.parametrize(
+    "file_name, expected_disposition",
+    [
+        # A PDF that is also valid HTML, uploaded as .html, would otherwise be saved as a local web page.
+        (b"invoice.html", 'attachment; filename="invoice.html.pdf"'),
+        # An escaped quote reaches the stored name intact; it used to end the
+        # header's quoted name and inject a filename* the browser prefers.
+        (b'a\\"; filename*=UTF-8\'\'payload.html; x=\\".pdf', "attachment; filename=\"a_; filename_=UTF-8''payload.html; x=_.pdf\""),
+        # A bare quote ends the multipart name itself (stored as just "a").
+        (b'a"; filename*=UTF-8\'\'payload.html; x=".pdf', 'attachment; filename="a.pdf"'),
+    ],
+)
+def test_a_download_is_named_safely_whatever_the_upload_was_called_regression(a, matter, trigger, file_name, expected_disposition):
+    """Both found by the live probe (2026-12-01). Raw multipart, so the client
+    library can't escape the hostile file name before the server sees it."""
+    polyglot = b"%PDF-1.4\n<html><script>alert(document.domain)</script></html>\n%%EOF\n"
+    body = (
+        b'--BND\r\nContent-Disposition: form-data; name="file"; filename="' + file_name + b'"\r\n'
+        b"Content-Type: application/pdf\r\n\r\n" + polyglot + b"\r\n--BND--\r\n"
+    )
+    res = a.post(f"/api/matters/{matter['id']}/documents", content=body, headers={"content-type": "multipart/form-data; boundary=BND"})
+    assert res.status_code == 201, res.text
+    download = a.get(f"/api/documents/{res.json()['documents'][0]['id']}/download")
+    assert download.headers["content-disposition"] == expected_disposition
+    assert download.headers["content-type"] == "application/pdf"

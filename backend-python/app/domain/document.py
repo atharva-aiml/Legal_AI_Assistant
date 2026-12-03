@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -27,6 +28,22 @@ ALLOWED_MIME_TYPES = frozenset(
         "image/webp",
     }
 )
+
+# The extensions a downloaded file may carry for each stored content type
+# (first = the one appended when the uploaded name has none of them).
+_DOWNLOAD_EXTENSIONS = {
+    "application/pdf": (".pdf",),
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": (".docx",),
+    "image/png": (".png",),
+    "image/jpeg": (".jpg", ".jpeg"),
+    "image/tiff": (".tif", ".tiff"),
+    "image/webp": (".webp",),
+    "text/plain": (".txt",),  # generated drafts (SD-007)
+}
+# Control characters, quotes/backslashes (they'd end the header's quoted
+# filename and let the rest inject parameters), path separators, and "%"
+# (some browsers percent-decode the plain filename parameter).
+_UNSAFE_DOWNLOAD_NAME_CHARS = re.compile(r'[\x00-\x1f\x7f"\\/:*?<>|%]')
 
 UNSUPPORTED_TYPE_MESSAGE = "Unsupported file type — only PDF, DOCX, and common image formats are accepted (REQ-003)."
 
@@ -80,6 +97,19 @@ class Document:
     source_template_id: str | None
     error_message: str | None
     created_at: datetime
+
+    def download_name(self) -> str:
+        """The name a download is saved under: the uploaded name, stripped of
+        anything that could escape the Content-Disposition header, and ending
+        in an extension that matches the verified content type. The uploaded
+        name is client-controlled — without this, a PDF that is also valid
+        HTML could be uploaded as "invoice.html" and saved (then opened) as a
+        local web page."""
+        name = _UNSAFE_DOWNLOAD_NAME_CHARS.sub("_", self.file_name).strip(" .") or "document"
+        extensions = _DOWNLOAD_EXTENSIONS.get(self.mime_type, ())
+        if extensions and not name.lower().endswith(extensions):
+            name += extensions[0]
+        return name
 
     @staticmethod
     def is_supported_mime_type(mime_type: str | None) -> bool:

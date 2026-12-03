@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from app.application.crud_ports import DocumentRepository, IngestionTrigger, StorageService
 from app.domain.document import UNSUPPORTED_TYPE_MESSAGE, Document, DocumentStatus, InvalidDocumentError
+from app.domain.file_signature import content_matches_mime_type
+
+CONTENT_MISMATCH_MESSAGE = "This file's contents don't match its type, or it's damaged — upload a real PDF, DOCX, or image."
 
 
 class UploadFailedError(Exception):
@@ -22,6 +25,8 @@ class DocumentService:
         # written to storage, so there's no orphan file to clean up.
         if not Document.is_supported_mime_type(mime_type):
             raise InvalidDocumentError(UNSUPPORTED_TYPE_MESSAGE)
+        if not content_matches_mime_type(mime_type, content):
+            raise InvalidDocumentError(CONTENT_MISMATCH_MESSAGE)
 
         try:
             storage_key = self.storage.store(file_name, content)

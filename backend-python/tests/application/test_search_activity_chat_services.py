@@ -148,7 +148,7 @@ def activity():
 
 def test_combines_document_deadline_and_chat_question_entries_most_recent_first(activity):
     matter, deadlines, documents, gateway, service = activity
-    service.document_service.upload(matter.id, "ada", "lease.pdf", "application/pdf", b"x")
+    service.document_service.upload(matter.id, "ada", "lease.pdf", "application/pdf", b"%PDF-1.4")
     deadlines.add(matter.id, "File reply")
     done = deadlines.add(matter.id, "Serve notice")
     deadlines.update(FIRM, done.id, done.title, done.due_date, DeadlineStatus.complete, done.priority, done.notification_lead_days)

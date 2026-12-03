@@ -186,8 +186,11 @@ cat > .env <<'EOF'
 GOOGLE_API_KEY=...
 # Everything else has a working default: DATABASE_URL, STORAGE_DIR, EMBEDDING_MODEL_NAME,
 # LLM_CHAT_MODELS (gemini-3.5-flash-lite,gemini-3.1-flash-lite — tried in order, next one on a 429),
-# LLM_BASE_URL (Gemini's OpenAI-compatible endpoint), FRONTEND_ORIGIN (http://localhost:3000), SECURE_COOKIES (false),
-# MAX_UPLOAD_BYTES (25 MB), EXPOSE_INTERNAL_AI_ROUTES (false)
+# LLM_BASE_URL (Gemini's OpenAI-compatible endpoint), FRONTEND_ORIGIN (http://localhost:3000),
+# SECURE_COOKIES (true iff FRONTEND_ORIGIN is https), MAX_UPLOAD_BYTES (25 MB), MAX_JSON_BODY_BYTES (1 MB),
+# RATE_LIMIT_ENABLED (true), EXPOSE_API_DOCS (false — /docs + /openapi.json), EXPOSE_INTERNAL_AI_ROUTES (false),
+# TRUSTED_PROXY_SECRET (unset — in production set it to the same random value as the frontend's
+# BACKEND_PROXY_SECRET, so per-IP rate limits can't be dodged with a forged X-Forwarded-For)
 EOF
 
 uvicorn app.main:app --port 8080 --reload
@@ -205,6 +208,8 @@ pnpm dev
 ```
 
 (The frontend's env vars and `javaFetch()` helper keep their historical "Java" names; they simply point at the backend on `:8080`.)
+
+In production also set `BACKEND_PROXY_SECRET` on the frontend (server-only — never `NEXT_PUBLIC_`) and the same value as `TRUSTED_PROXY_SECRET` on the backend, e.g. from `openssl rand -hex 32`. `middleware.ts` and `javaFetch()` send it so the backend believes the visitor IP they forward. Not needed locally.
 
 Open **http://localhost:3000**, register a firm, create a Client and a Matter, upload a document, and ask a question once it's `ready`.
 

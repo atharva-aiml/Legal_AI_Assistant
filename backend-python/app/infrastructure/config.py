@@ -48,11 +48,34 @@ LLM_CHAT_MODELS = [
 # must name the exact origin (credentials can't be combined with "*").
 FRONTEND_ORIGIN = os.environ.get("FRONTEND_ORIGIN", "http://localhost:3000")
 
-# Secure-flag on the session cookie — false only for local http:// dev.
-SECURE_COOKIES = os.environ.get("SECURE_COOKIES", "false").strip().lower() == "true"
+# Secure-flag on the session cookie. Defaults to on whenever the frontend is
+# served over https, so a deploy that forgets to set it doesn't silently ship
+# a cookie that can travel over plain http; local http:// dev defaults to off.
+SECURE_COOKIES = os.environ.get("SECURE_COOKIES", str(FRONTEND_ORIGIN.lower().startswith("https://"))).strip().lower() == "true"
 
 # Same 25 MB ceiling the Java backend's multipart config enforced.
 MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", str(25 * 1024 * 1024)))
+
+# Every non-upload request body (all JSON) is capped far lower — the largest
+# legitimate one is a chat question or a Client's notes.
+MAX_JSON_BODY_BYTES = int(os.environ.get("MAX_JSON_BODY_BYTES", str(1024 * 1024)))
+
+# In-process rate limits (app/infrastructure/rate_limiter.py). On by default;
+# set false only for a local load/e2e run that needs to exceed them.
+RATE_LIMIT_ENABLED = os.environ.get("RATE_LIMIT_ENABLED", "true").strip().lower() == "true"
+
+# Shared secret the frontend (Vercel middleware + javaFetch) sends in
+# PROXY_SECRET_HEADER to vouch for the X-Forwarded-For it passes on. Unset:
+# the client IP is uvicorn's leftmost X-Forwarded-For, which anyone calling
+# the *.run.app URL directly can spoof. Set (same value as the frontend's
+# BACKEND_PROXY_SECRET): only vouched requests get their forwarded IP
+# believed; anything else is keyed on the address Google's front end saw.
+TRUSTED_PROXY_SECRET = os.environ.get("TRUSTED_PROXY_SECRET", "")
+PROXY_SECRET_HEADER = "x-frontend-proxy-secret"
+
+# FastAPI's /docs, /redoc and /openapi.json — a full map of every route and
+# body shape. Off unless asked for (local debugging only).
+EXPOSE_API_DOCS = os.environ.get("EXPOSE_API_DOCS", "false").strip().lower() == "true"
 
 # The pre-merge internal routes (POST /ingest/{id}, /chat/{matter_id}...) carry
 # no auth of their own — they used to sit behind the Java backend on a

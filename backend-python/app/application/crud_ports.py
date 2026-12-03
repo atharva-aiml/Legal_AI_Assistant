@@ -51,6 +51,9 @@ class SessionRepository(Protocol):
         """Only returns the Lawyer if a matching, unexpired Session row exists."""
         ...
     def delete_by_token_hash(self, token_hash: str) -> None: ...
+    def delete_all_for_lawyer_except(self, lawyer_id: str, keep_token_hash: str | None) -> None:
+        """Revokes every session of this Lawyer except the one with `keep_token_hash` (None: revoke all)."""
+        ...
 
 
 class PasswordHasher(Protocol):

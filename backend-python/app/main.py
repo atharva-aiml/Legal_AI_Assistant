@@ -1,20 +1,27 @@
 import logging
+import re
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.infrastructure.config import EXPOSE_INTERNAL_AI_ROUTES, FRONTEND_ORIGIN
+from app.infrastructure.config import (
+    EXPOSE_API_DOCS,
+    EXPOSE_INTERNAL_AI_ROUTES,
+    FRONTEND_ORIGIN,
+    MAX_JSON_BODY_BYTES,
+    MAX_UPLOAD_BYTES,
+)
 from app.web.api import container
 from app.web.api.auth_routes import router as auth_router
 from app.web.api.chat_search_routes import router as chat_search_router
 from app.web.api.client_matter_routes import router as client_matter_router
-from app.web.api.common import BadRequestParam, UnsupportedMediaType, framework_error
+from app.web.api.common import BadRequestParam, UnsupportedMediaType, client_ip, framework_error, too_many_requests
 from app.web.api.deadline_notification_routes import router as deadline_notification_router
 from app.web.api.document_routes import router as document_router
 from app.web.chat_router import router as chat_router
@@ -37,7 +44,15 @@ async def lifespan(_: FastAPI):
     container.notification_scheduler.stop()
 
 
-app = FastAPI(title="Legal AI Assistant - Backend", lifespan=lifespan)
+# /docs, /redoc and /openapi.json publish a map of every route — off unless
+# EXPOSE_API_DOCS=true (local debugging only).
+app = FastAPI(
+    title="Legal AI Assistant - Backend",
+    lifespan=lifespan,
+    docs_url="/docs" if EXPOSE_API_DOCS else None,
+    redoc_url="/redoc" if EXPOSE_API_DOCS else None,
+    openapi_url="/openapi.json" if EXPOSE_API_DOCS else None,
+)
 
 app.include_router(auth_router)
 app.include_router(client_matter_router)
@@ -68,6 +83,17 @@ app.add_middleware(
 )
 
 
+# Every backend response is JSON or a file download — never a page to render
+# or frame — so the headers lock all of that down outright.
+SECURITY_HEADERS = {
+    "x-content-type-options": "nosniff",  # a download is never sniffed into HTML/script
+    "x-frame-options": "DENY",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+    "referrer-policy": "no-referrer",
+    "cross-origin-resource-policy": "same-site",
+}
+
+
 @app.middleware("http")
 async def reject_foreign_origins(request: Request, call_next):
     origin = request.headers.get("origin")
@@ -75,13 +101,72 @@ async def reject_foreign_origins(request: Request, call_next):
         own = urlsplit(str(request.base_url))
         if origin.rstrip("/") != f"{own.scheme}://{own.netloc}":
             return PlainTextResponse("Invalid CORS request", status_code=403)
-    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        retry_after = container.rate_limits.check((container.rate_limits.api_per_ip, client_ip(request)))
+        if retry_after is not None:
+            response = too_many_requests(retry_after)
+        else:
+            response = await call_next(request)
+    else:
+        response = await call_next(request)
     # In production /api is reached through Vercel's rewrite proxy (frontend
     # origin -> Cloud Run). Per-lawyer responses must never be stored by a
     # shared CDN cache, or one Firm could be served another's data (BR-008).
     if request.url.path.startswith("/api/") and "cache-control" not in response.headers:
         response.headers["cache-control"] = "private, no-store"
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    if request.url.scheme == "https":
+        response.headers.setdefault("strict-transport-security", "max-age=31536000; includeSubDomains")
     return response
+
+
+# ---------------------------------------------------------------- body size
+# A request body is capped before it's buffered: uploads at MAX_UPLOAD_BYTES
+# (plus multipart framing), everything else (JSON) at MAX_JSON_BODY_BYTES.
+# Checked against Content-Length up front, and counted as it streams for a
+# body sent without one.
+
+_UPLOAD_PATH = re.compile(r"^/api/matters/[^/]+/documents$")
+_MULTIPART_OVERHEAD = 64 * 1024
+
+
+class BodySizeLimit:
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        is_upload = scope["method"] == "POST" and _UPLOAD_PATH.match(scope["path"])
+        limit = MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD if is_upload else MAX_JSON_BODY_BYTES
+
+        declared = dict(scope["headers"]).get(b"content-length")
+        if declared is not None:
+            try:
+                too_big = int(declared) > limit
+            except ValueError:
+                too_big = False  # malformed: the server itself rejects it
+            if too_big:
+                return await framework_error(413, scope["path"])(scope, receive, send)
+
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    # FastAPI re-raises an HTTPException from body parsing as-is,
+                    # so this reaches on_http_exception -> a Spring-shaped 413.
+                    raise HTTPException(status_code=413)
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+app.add_middleware(BodySizeLimit)
 
 
 # ---------------------------------------------------------------- errors

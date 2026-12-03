@@ -14,7 +14,7 @@ import re
 # references have no column to exact-match against yet (would need an
 # ingestion-time change first), so they're not recognized here.
 _IDENTIFIER_RE = re.compile(
-    r"\b(page|pg|section|sec|table|tbl|image|img|figure|fig)s?\.?\s*(?:no\.?\s*)?#?\s*(\d+)\b",
+    r"\b(page|pg|section|sec|table|tbl|image|img|figure|fig)s?\.?\s*(?:no\.?\s*)?#?\s*(\d{1,6})\b",
     re.IGNORECASE,
 )
 
@@ -40,4 +40,9 @@ def extract_identifier_refs(question: str) -> list[tuple[str, int]]:
     for raw_kind, raw_number in _IDENTIFIER_RE.findall(question):
         ref = (_KIND_ALIASES[raw_kind.lower()], int(raw_number))
         seen.setdefault(ref, None)
-    return list(seen.keys())
+    # Each ref becomes one UNION branch of a SQL query — bounded so a question
+    # can't be stuffed with thousands of "page N" mentions.
+    return list(seen.keys())[:MAX_REFS]
+
+
+MAX_REFS = 10

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.application.auth_service import (
     SESSION_COOKIE_NAME,
@@ -15,11 +15,14 @@ from app.web.api import container
 from app.web.api.common import (
     api_error,
     clear_session_cookie,
+    client_ip,
     lawyer_json,
     preferences_json,
+    rate_limit,
     require_json,
     resolve_lawyer,
     set_session_cookie,
+    too_many_requests,
     unauthenticated,
     validation,
 )
@@ -27,24 +30,31 @@ from app.web.api.common import (
 router = APIRouter(prefix="/api")
 
 
+# Length caps are abuse ceilings far above any real value (exceeding one is a
+# framework-level 400). Passwords are additionally capped at bcrypt's 72 bytes.
+NAME_MAX = 200
+EMAIL_MAX = 320
+PASSWORD_MAX = 1024
+
+
 class RegisterRequest(BaseModel):
-    name: str | None = None
-    email: str | None = None
-    password: str | None = None
+    name: str | None = Field(None, max_length=NAME_MAX)
+    email: str | None = Field(None, max_length=EMAIL_MAX)
+    password: str | None = Field(None, max_length=PASSWORD_MAX)
 
 
 class LoginRequest(BaseModel):
-    email: str | None = None
-    password: str | None = None
+    email: str | None = Field(None, max_length=EMAIL_MAX)
+    password: str | None = Field(None, max_length=PASSWORD_MAX)
 
 
 class UpdateNameRequest(BaseModel):
-    name: str | None = None
+    name: str | None = Field(None, max_length=NAME_MAX)
 
 
 class ChangePasswordRequest(BaseModel):
-    currentPassword: str | None = None
-    newPassword: str | None = None
+    currentPassword: str | None = Field(None, max_length=PASSWORD_MAX)
+    newPassword: str | None = Field(None, max_length=PASSWORD_MAX)
 
 
 class UpdatePreferencesRequest(BaseModel):
@@ -52,7 +62,10 @@ class UpdatePreferencesRequest(BaseModel):
 
 
 @router.post("/auth/register", dependencies=[Depends(require_json)])
-def register(body: RegisterRequest):
+def register(body: RegisterRequest, request: Request):
+    limited = rate_limit((container.rate_limits.register_per_ip, client_ip(request)))
+    if limited:
+        return limited
     try:
         result = container.auth_service.register(body.name, body.email, body.password)
     except (ValidationError, PasswordTooLongError) as e:
@@ -65,10 +78,21 @@ def register(body: RegisterRequest):
 
 
 @router.post("/auth/login", dependencies=[Depends(require_json)])
-def login(body: LoginRequest):
+def login(body: LoginRequest, request: Request):
+    limits = container.rate_limits
+    ip, email = client_ip(request), (body.email or "").strip().lower()
+    # Failures only — a correct password never uses up an account's budget,
+    # and a stranger's ten bad guesses no longer lock its owner out.
+    failure_budgets = ((limits.login_failures_per_ip_and_email, f"{ip}|{email}"), (limits.login_failures_per_email, email))
+    limited = rate_limit((limits.login_per_ip, ip))
+    if limited is None and (retry_after := limits.blocked(*failure_budgets)) is not None:
+        limited = too_many_requests(retry_after)
+    if limited:
+        return limited
     try:
         result = container.auth_service.login(body.email, body.password)
     except InvalidCredentialsError as e:
+        limits.record(*failure_budgets)
         return api_error(401, "INVALID_CREDENTIALS", str(e))
     response = JSONResponse(content={"lawyer": lawyer_json(result.lawyer)})
     set_session_cookie(response, result.raw_session_token)
@@ -76,8 +100,12 @@ def login(body: LoginRequest):
 
 
 @router.get("/auth/email-available")
-def email_available(email: str = Query(...)):
-    """I-06: pre-auth, read-only — lets the register form hint at a taken email before submit."""
+def email_available(request: Request, email: str = Query(..., max_length=EMAIL_MAX)):
+    """I-06: pre-auth, read-only — lets the register form hint at a taken email
+    before submit. Rate-limited: it necessarily confirms whether an account exists."""
+    limited = rate_limit((container.rate_limits.email_check_per_ip, client_ip(request)))
+    if limited:
+        return limited
     return {"available": container.auth_service.is_email_available(email)}
 
 
@@ -107,8 +135,15 @@ def change_password(body: ChangePasswordRequest, request: Request):
     lawyer = resolve_lawyer(request)
     if lawyer is None:
         return unauthenticated()
+    limited = rate_limit((container.rate_limits.change_password_per_lawyer, lawyer.id))
+    if limited:
+        return limited
     try:
-        container.auth_service.change_password(lawyer.id, body.currentPassword, body.newPassword)
+        # Signs out every other session for this Lawyer — a password change
+        # must lock out whoever else might have been using the account.
+        container.auth_service.change_password(
+            lawyer.id, body.currentPassword, body.newPassword, keep_session_token=request.cookies.get(SESSION_COOKIE_NAME)
+        )
     except IncorrectPasswordError as e:
         return api_error(401, "INCORRECT_PASSWORD", str(e))
     except (InvalidLawyerError, PasswordTooLongError) as e:

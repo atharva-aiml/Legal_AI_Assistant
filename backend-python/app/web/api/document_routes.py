@@ -16,6 +16,7 @@ from app.web.api.common import (
     document_json,
     framework_error,
     not_found,
+    rate_limit,
     require_json,
     resolve_lawyer,
     template_json,
@@ -53,11 +54,16 @@ def upload_document(matter_id: uuid.UUID, request: Request, file: UploadFile = F
         return unauthenticated()
     if container.matter_service.get(lawyer.firm_id, str(matter_id)) is None:
         return not_found("Matter not found")
+    limited = rate_limit((container.rate_limits.upload_per_lawyer, lawyer.id))
+    if limited:
+        return limited
 
     try:
-        content = file.file.read()
+        content = file.file.read(MAX_UPLOAD_BYTES + 1)
     except OSError:
         return api_error(400, "UPLOAD_FAILED", "Couldn't read the uploaded file.")
+    if len(content) > MAX_UPLOAD_BYTES:  # file.size can be absent; never trust it alone
+        return framework_error(413, request.url.path)
 
     try:
         created = container.document_service.upload(str(matter_id), lawyer.id, file.filename, file.content_type, content)
@@ -74,6 +80,9 @@ def generate_draft(matter_id: uuid.UUID, body: GenerateDraftRequest, request: Re
         return unauthenticated()
     if container.matter_service.get(lawyer.firm_id, str(matter_id)) is None:
         return not_found("Matter not found")
+    limited = rate_limit((container.rate_limits.upload_per_lawyer, lawyer.id))
+    if limited:
+        return limited
 
     try:
         template_id = str(uuid.UUID(body.template_id))
@@ -112,7 +121,7 @@ def download_document(document_id: uuid.UUID, request: Request):
         return not_found("Document not found")
     return Response(
         content=content,
-        headers={"content-type": document.mime_type, "content-disposition": content_disposition(document.file_name)},
+        headers={"content-type": document.mime_type, "content-disposition": content_disposition(document.download_name())},
     )
 
 
