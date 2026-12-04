@@ -1,282 +1,413 @@
 # Legal AI Assistant
 
-**A case-workspace web app for small law firms, with a retrieval-augmented assistant that answers questions about a matter's own documents — and cites every sentence.**
+**A case-management workspace for small law firms, with an AI assistant that answers questions about a matter's own documents and cites every claim.**
 
-Upload the files for a case, and the assistant answers questions grounded in *those* documents only, with clickable citations to the exact file, page, and section heading. If the documents don't cover the question, it says so. If the question asks for a legal judgment, it declines. Grounding is enforced in code — a SQL tenant filter, a below-threshold refusal that never reaches the model, and a per-sentence citation check after generation — not left to a prompt.
+![Next.js](https://img.shields.io/badge/Next.js-15-000000?logo=nextdotjs&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.141-009688?logo=fastapi&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169E1?logo=postgresql&logoColor=white)
+![Gemini](https://img.shields.io/badge/LLM-Google%20Gemini-8E75B2?logo=googlegemini&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-pytest%20%7C%20Playwright-0A9EDC)
 
-> **Status:** working end-to-end build with automated tests. Not deployed, not a production system, and not a substitute for professional legal advice. See [Project status](#project-status) and [Limitations](#known-limitations).
+You upload the files for a case, and the assistant answers from those documents only. Each answer has clickable citations to the exact file, page and section heading. If the documents don't cover the question, it says so. If the question asks for a legal judgment, it declines.
+
+The grounding rules are enforced in code, not left to a prompt:
+
+- a SQL filter keeps every query inside one firm and one matter;
+- when nothing clears the relevance threshold, the model is never called;
+- after generation, every citation is checked against the passages that were actually retrieved.
+
+> [!IMPORTANT]
+> This is a portfolio project. It is a working, tested, end-to-end build, but it is **not** a production legal system and does **not** provide legal advice. See [Known limitations](#known-limitations).
 
 <p align="center">
-  <img src="diagrams/01_high_level_architecture.png" alt="High-level architecture: three services, one database" width="880">
+  <img src="diagrams/01_high_level_architecture.png" alt="High-level architecture of the Legal AI Assistant" width="880">
 </p>
 
 ---
 
 ## Table of contents
 
-- [Why this exists](#why-this-exists)
-- [What makes it different from "chat with PDF"](#what-makes-it-different-from-chat-with-pdf)
+- [Features](#features)
+- [How it differs from "chat with a PDF"](#how-it-differs-from-chat-with-a-pdf)
 - [Architecture](#architecture)
 - [The RAG pipeline](#the-rag-pipeline)
+- [Security](#security)
 - [Technology stack](#technology-stack)
-- [Repository layout](#repository-layout)
+- [Repository structure](#repository-structure)
 - [Getting started](#getting-started)
-- [Running the app](#running-the-app)
+- [Configuration](#configuration)
 - [Testing](#testing)
-- [Project status](#project-status)
+- [Deployment](#deployment)
+- [Project status and roadmap](#project-status-and-roadmap)
 - [Known limitations](#known-limitations)
-- [Design documentation](#design-documentation)
-- [License & disclaimer](#license--disclaimer)
+- [Documentation](#documentation)
+- [License and disclaimer](#license-and-disclaimer)
 
 ---
 
-## Why this exists
+## Features
 
-Solo and small-firm lawyers manage clients, cases, documents, and deadlines across email, chat, local folders, and paper. To answer a simple question about a case — *"what did the opposing party argue in their reply?"* — they re-read whole documents by hand. Closed matters become effectively unsearchable. Routine drafts get rebuilt from scratch.
+The data model is **Firm → Clients → Matters → Documents / Deadlines**. A Matter is the unit of work: documents, chat history and deadlines all belong to one.
 
-The Legal AI Assistant is a single system of record for **Firms → Clients → Matters → Documents / Deadlines**, with an AI assistant scoped to one matter at a time. The bar it's built to: *every factual claim in an answer must be traceable to a specific source and location, and the assistant must say "not found" rather than guess.*
-
-## What makes it different from "chat with PDF"
-
-| A basic "chat with PDF" | This project |
+| Area | What it does |
 |---|---|
-| One flat text blob, fixed-size character chunks | **Structure-aware ingestion** — heading hierarchy, tables extracted row-by-row (`column: value`), embedded diagrams OCR'd **and** vision-captioned. A chunk never crosses a page, heading, table, or image. |
-| Vector search, top-K, hope | **Hybrid retrieval** — exact-identifier SQL match (`page 54`, `Table 3`, `§15`) + vector similarity + Postgres full-text, merged with Reciprocal Rank Fusion. |
-| "Answer from the context" in a prompt | **Grounding as code** — matter isolation is a SQL `WHERE` clause; below a relevance threshold the model is never called; after generation every citation marker is checked against the chunks actually retrieved, and unsupported sentences are stripped. |
-| Citations are page guesses | **`Citation` rows** persisted with `document_id`, `page_number`, `section` breadcrumb, and the actual quoted excerpt — and they survive deletion of the source file. |
-| Same behaviour at any size | **Full context** below ~400K characters (genuine completeness for "summarise everything"); hybrid + ranked retrieval above it — and the answer **tells the lawyer which regime produced it**. |
-| "I can't find that" == error | A fixed `NOT_FOUND` string (not an error), plus a separate `OUT_OF_SCOPE` string for *"you're asking me to make a legal judgment."* |
+| **Clients and Matters** | Firm-scoped create, read, update and delete, with master–detail views, sorting and a dashboard of active and recent matters. |
+| **Document ingestion** | Upload PDF, DOCX and image files. Text, headings, tables and embedded diagrams are extracted. Status is always visible: `uploading → processing → ready` or `failed`. |
+| **AI chat per Matter** | Grounded answers with inline citations to file, page and section. You can edit a message to branch the conversation, regenerate an answer, pin answers, dictate questions by voice and have answers read aloud (browser speech APIs). |
+| **Deadlines and notifications** | Deadlines per Matter with lead-time reminders, produced by an hourly scan that never sends the same reminder twice. A Matter can't be closed while it has open deadlines, and the error names them. |
+| **Draft generation** | Built-in templates are filled with a Matter's and Client's data. The result is saved as a new Document, which the assistant can then answer questions about. |
+| **Search** | Postgres full-text search across Clients and Matters. |
+| **Accounts** | Self-hosted authentication (no third-party provider), firm profile, account settings and password change. |
 
-Feature highlights:
+## How it differs from "chat with a PDF"
 
-- **Clients & Matters** — firm-scoped CRUD; a Matter is the unit of work (documents, chat, deadlines hang off it).
-- **Document ingestion** — PDF, DOCX, and image uploads; adaptive extraction; visible `uploading → processing → ready | failed` status.
-- **AI chat per Matter** — grounded answers with inline citations; ChatGPT-style message editing / branching / regenerate; pinned answers; voice input and read-aloud (browser APIs).
-- **Deadlines & notifications** — per-Matter deadlines with lead-time reminders; an idempotent scan job; a business rule that blocks closing a Matter with open deadlines and names them.
-- **Draft generation** — pre-authored templates rendered with a Matter/Client's data into a new Document that becomes queryable like any upload *(currently rendered as plain text)*.
-- **Cross-entity search** — Postgres full-text over Clients and Matters.
+| A basic "chat with a PDF" | This project |
+|---|---|
+| One flat block of text, cut into fixed-size chunks | **Structure-aware ingestion.** Heading hierarchy is preserved. Tables are extracted row by row. Embedded diagrams are both OCR'd and described by a vision model. A chunk never spans two pages, headings, tables or images. |
+| Vector search for the top results | **Hybrid retrieval.** Exact identifiers (`page 54`, `Table 3`, `§15`) are matched in SQL. Vector similarity and Postgres full-text results are then merged with Reciprocal Rank Fusion. |
+| "Answer only from the context" in the prompt | **Grounding enforced in code.** Matter isolation is a SQL `WHERE` clause. Below the relevance threshold the model is never called. After generation, each citation is checked and unsupported sentences are removed. |
+| Citations are a guess at the page | **Stored `Citation` rows** with the document, page number, section path and quoted excerpt. They survive deletion of the source file. |
+| The same approach at any size | **Two regimes, chosen by size.** Below about 400K characters the model sees every chunk, so "summarise everything" is complete. Above that, ranked hybrid retrieval is used, and the answer tells the user which regime produced it. |
+| "Not found" is treated as an error | A fixed `NOT_FOUND` reply when the documents don't cover the question, and a separate `OUT_OF_SCOPE` reply for requests for legal judgment. |
 
 ## Architecture
 
-**A frontend, one backend, one database — and one rule that is never bent: the browser never touches the database.** Every read/write is an HTTP call to the backend.
+The system is a frontend, one backend and one database. **The browser never touches the database**: every read and write is an HTTP call to the backend.
 
-| Component | Owns | Notes |
+| Component | Responsibility | Notes |
 |---|---|---|
-| **`/frontend`** — Next.js 15 (App Router), React 19 | UI only | No DB driver, no API routes of its own. Server Components forward the session cookie explicitly; client components use `credentials: 'include'`. |
-| **`/backend-python`** — FastAPI, Python 3.13 | Auth, all CRUD, **and** all AI | One process. The public `/api/*` surface: self-hosted auth (bcrypt passwords, SHA-256 session tokens, httpOnly cookie, per-request DB check) and Firm / Client / Matter / Deadline / Notification / Template / Search CRUD — Firm isolation is a SQL predicate **plus** an explicit authorization call at the top of every route handler. Plus document ingestion and the chat retrieval/generation pipeline, which `/api` reaches **in-process** after checking auth + matter ownership. Layered `domain → application (Protocol ports) → infrastructure → web`. |
-| **`/database`** — Drizzle Kit (TypeScript) | The Postgres schema | A standalone migration CLI, owned by no backend ORM. The backend maps onto it read/write only — it never creates or alters tables. |
+| [`frontend/`](frontend/) | UI only | Next.js 15 App Router, React 19, strict TypeScript. No database driver and no API routes of its own. Server Components forward the session cookie explicitly; client components use `credentials: 'include'`. |
+| [`backend-python/`](backend-python/) | Authentication, all CRUD and all AI | FastAPI, Python 3.13, one process. It serves the public `/api/*` routes and runs document ingestion and the chat pipeline, which `/api` calls in-process after checking authentication and matter ownership. |
+| [`database/`](database/) | The Postgres schema | Drizzle Kit migrations, kept separate from the backend. The backend reads and writes the tables but never creates or alters them. |
 
-The backend connects to **PostgreSQL 16 + `pgvector`**. Files live outside the DB — a local `/uploads` directory in dev, behind a `StorageService` interface that a Cloudflare R2 implementation slots into for production.
+The backend uses **PostgreSQL 16 with `pgvector`**. Files are stored outside the database, behind a `StorageService` interface (a local `uploads/` folder in development).
 
-The hand-off from the CRUD layer to the AI layer is **fire-and-forget for ingestion** (a background thread — the upload response doesn't wait) and **blocking for chat** (the browser is waiting on an answer). There is no message queue yet — a deliberate scope decision; every failure still resolves to a visible `Document.status`.
+The backend follows a layered (ports and adapters) design:
 
-> Until 2026-11-20 auth/CRUD lived in a separate Spring Boot service (`/backend-java`) that called the AI service over HTTP; it was ported to Python with response-for-response parity (`08-Technology-Decision-Log.md`). The diagrams in `/diagrams` still draw that earlier three-service split.
+```
+domain/          Frozen dataclasses and business rules. No framework code, no I/O.
+application/     One service per entity, plus ports defined as typing.Protocol classes.
+infrastructure/  Adapters: raw-SQL repositories, embeddings, OCR, LLM, storage, scheduler.
+web/             FastAPI routers, error shapes, the composition root.
+```
+
+Ingestion runs in a background thread, so the upload response doesn't wait for it. Chat is synchronous, because the user is waiting for the answer. There is no message queue yet. That is a deliberate scope decision, and every failure still ends in a visible `Document.status`.
+
+> [!NOTE]
+> Until November 2026, authentication and CRUD ran in a separate Spring Boot service that called the Python AI service over HTTP. It was ported to Python with response-for-response parity, as recorded in [`08-Technology-Decision-Log.md`](08-Technology-Decision-Log.md). Some diagrams in [`diagrams/`](diagrams/) still show the earlier three-service layout.
 
 <p align="center">
   <img src="diagrams/04_query_processing_architecture.png" alt="Query processing: two regimes chosen by corpus size" width="880">
 </p>
 
-More diagrams (PNG + editable SVG) live in [`/diagrams`](diagrams/): document ingestion, retrieval, citation architecture, the data model, chunking, context-window management, and the end-to-end user journey.
+More diagrams (PNG plus editable SVG) are in [`diagrams/`](diagrams/). They cover ingestion, retrieval, chunking, citations, the data model, context-window management and the end-to-end user journey.
 
 ## The RAG pipeline
 
-*(Full write-up: [`06-AI-Architecture.md`](06-AI-Architecture.md) and [`RAG-Pipeline-Development-History.md`](RAG-Pipeline-Development-History.md).)*
+The full design is in [`06-AI-Architecture.md`](06-AI-Architecture.md), and its evolution, including every real bug found and fixed, is in [`RAG-Pipeline-Development-History.md`](RAG-Pipeline-Development-History.md).
 
-**Ingestion** (`backend-python/app`): `IngestionService.ingest()` → fetch → extract → chunk → embed → persist, always terminating in `ready` or `failed`.
+### Ingestion
 
-- **Extraction** branches on MIME type. **PDF** (`pdfplumber` + `pypdf`): per-character font metrics → heading levels; `find_tables()` with bounding-box exclusion from the prose pass; real page numbers; embedded images verified via the page content stream (`Do` operator) and attributed to every page that truly draws them. **DOCX** (`python-docx`): a true document-order walk, heading stack from real paragraph styles, tables from real `<w:tbl>` objects, page numbers from `<w:br w:type="page"/>` markers when present. **Embedded diagrams** are OCR'd (RapidOCR, character-exact) **and** vision-captioned (`gpt-4o-mini`, structure/flow), then combined.
-- **Chunking** (`app/domain/chunk.py`, pure) branches on data *shape*, not file type. Sentence-boundary greedy packing, ~1000 chars (850 for tables), ~150-char whole-sentence overlap. A page / heading / chunk-type / element-number change is a **hard boundary** — so a chunk maps to exactly one real location, and a citation is never a guess.
-- **Embedding**: `all-MiniLM-L6-v2` (384-dim), local, no API key, no per-call cost. A runtime check warns if a text would exceed the model's real 256-token limit.
-- **Storage**: raw SQL `INSERT` into `document_chunks` with an explicit `CAST(:embedding AS vector)`.
+`IngestionService.ingest()` runs fetch → extract → chunk → embed → store, and always ends with the Document in `ready` or `failed`.
 
-**Query** (`ChatService._answer`):
+- **Extraction** depends on the file type.
+  - **PDF** (`pdfplumber` and `pypdf`): font metrics per character determine heading levels; tables are detected and excluded from the prose pass; real page numbers are kept. Embedded images are deduplicated by content hash and assigned to the pages that actually draw them.
+  - **DOCX** (`python-docx`): the document is walked in order, with headings taken from the real paragraph styles, tables from the real table elements, and page numbers from page-break markers where present.
+  - **Images and embedded diagrams** are OCR'd with RapidOCR for exact text and described by a Gemini vision model for structure and flow. A failed description is logged and skipped; it never fails the Document.
+- **Chunking** ([`app/domain/chunk.py`](backend-python/app/domain/chunk.py), a pure function) packs whole sentences into chunks of about 1,000 characters (850 for tables) with about 150 characters of overlap. A change of page, heading, chunk type or element number always starts a new chunk, so each chunk maps to exactly one real location.
+- **Embedding** uses `all-MiniLM-L6-v2` (384 dimensions) through `fastembed` on ONNX Runtime. It runs locally, with no API key, no per-call cost and no PyTorch.
+- **Storage** is a raw SQL insert into `document_chunks` with an explicit `CAST(:embedding AS vector)`.
 
-- If the Matter has no `ready` Document → HTTP 422 (never a fabricated answer).
-- **Corpus ≤ ~400,000 characters** → *full-context path*: every chunk goes to the model, no ranking, no threshold. `full_context = True`.
-- **Otherwise** → *hybrid path*: a regex pulls any `page / section / table / image` number → direct SQL (uncapped, bypasses the relevance gate); the question is embedded → `vector_search` (top 20) and `keyword_search` (top 20, OR-flipped `tsquery`, section folded into the searchable text); results merged with **Reciprocal Rank Fusion** (`k = 60`). Below the relevance threshold with no exact hit → no LLM call (try metadata-only, else the fixed `NOT_FOUND` string).
+### Query
 
-**Generation & grounding**:
+In `ChatService`:
 
-- `gpt-4o-mini`, `temperature = 0`, with a citation-required system prompt and each context item prefixed by its real `(Page N)` / `(Section: "…")` / `(Table N)` label.
-- `verify_citations()` (pure function): split into sentences; drop any factual sentence whose `[n]` marker doesn't resolve to a chunk retrieved this call; if anything was dropped, attempt **one** corrective regeneration; otherwise keep the stripped answer plus a visible gap note.
-- `validate_assistant_message()` (BR-006): an assistant row with content but no citations cannot be persisted — unless it's the fixed `NOT_FOUND` / `OUT_OF_SCOPE` string.
+1. If the Matter has no `ready` Document, the API returns HTTP 422 instead of an answer.
+2. **Corpus of 400,000 characters or fewer:** every chunk is sent to the model, with no ranking and no threshold (`full_context = true`).
+3. **Larger corpus:** hybrid retrieval.
+   - A regular expression extracts page, section, table or image numbers, which are looked up directly in SQL. These hits bypass the relevance threshold.
+   - Vector search (top 20) and keyword search (top 20) run in parallel. The keyword query joins terms with OR, because Postgres's default AND logic returns nothing if one word is missing from the text.
+   - Results are merged with Reciprocal Rank Fusion (`k = 60`).
+   - If nothing clears the threshold and there is no exact hit, the model is not called and the fixed `NOT_FOUND` reply is returned.
 
-> This is a **deterministic pipeline, not an agent framework** — no LangGraph, no planner, no tool-calling loop. One data-driven branch, one bounded corrective-regeneration step.
+### Generation and grounding
+
+- The model is Google Gemini, called through its OpenAI-compatible endpoint with the `openai` SDK, at `temperature = 0`. The system prompt requires citations, and each context passage is labelled with its real `(Page N)`, `(Section: "…")` or `(Table N)`. If one model hits its rate limit (HTTP 429), the next model in `LLM_CHAT_MODELS` is tried.
+- `verify_citations()` (a pure function) splits the answer into sentences and removes any factual sentence whose `[n]` marker doesn't point to a chunk retrieved for this question. If anything was removed, the answer is regenerated once. If that still fails, the cleaned answer is kept with a visible note about the gap.
+- `validate_assistant_message()` (business rule BR-006) refuses to store an assistant message that has content but no citations, except for the fixed `NOT_FOUND` and `OUT_OF_SCOPE` replies.
+
+> This is a **deterministic pipeline, not an agent**: no LangChain or LangGraph, no planner, no tool-calling loop. It has one data-driven branch and at most one corrective regeneration.
+
+## Security
+
+- **Authentication:** passwords are hashed with bcrypt (cost 12). Session tokens are 256-bit random values stored as SHA-256 hashes and sent in an httpOnly cookie, which is `Secure` over HTTPS. Each session is checked against the database on every request.
+- **Firm isolation (BR-008):** every route handler calls `resolve_lawyer(request)` first, and every query filters by firm in SQL. A request for another firm's record returns `404`, not `403`, so it doesn't reveal that the record exists.
+- **Rate limiting:** per-IP budgets on the whole API. Failed logins are limited per IP and email and per email, counting failures only, so a stranger can't lock an account out. A shared proxy secret stops callers from spoofing their IP with a forged `X-Forwarded-For` header.
+- **Uploads:** a size limit (25 MB by default) and a check of the file's magic bytes against the claimed type. DOCX files are also checked for zip bombs.
+- **HTTP hardening:** CORS restricted to the frontend's origin (other origins get `403`), `Cache-Control: private, no-store` on API responses, a strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`, `no-referrer` and HSTS over HTTPS.
+- **Reduced attack surface:** the OpenAPI docs and the internal AI routes are off unless explicitly enabled.
 
 ## Technology stack
 
-| Area | Choice | Why |
-|---|---|---|
-| Frontend | Next.js 15 · React 19 · TypeScript (strict) · pnpm | UI only; TypeScript catches shape drift against the backend DTOs. |
-| Backend | Python 3.13 · FastAPI · SQLAlchemy (raw `text()` + `::vector`) | One language for CRUD and AI; Python's OCR / embedding / LLM ecosystem decides which. |
-| Auth | `bcrypt` (cost 12) + SHA-256 session-token hashing | Self-hosted; no third-party auth provider. Verifies every hash already stored (`$2a$` and `$2b$`). |
-| Database | PostgreSQL 16 + `pgvector` (`vector(384)`) | One database for relational data *and* embeddings at this scale. |
-| Migrations | Drizzle Kit (TypeScript), standalone in `/database` | Schema authoring kept independent of the backend's language. |
-| LLM | OpenAI `gpt-4o-mini`, `temperature = 0` | The only paid external API. Also used for embedded-diagram vision captions. |
-| Embeddings | `fastembed` 0.9.1 (ONNX Runtime) · `all-MiniLM-L6-v2` (384-dim) | Runs locally, no API key, zero per-call cost, no PyTorch. |
-| OCR | RapidOCR 3.10.0 (PP-OCR models on ONNX Runtime, CPU) | No system binary, no PyTorch; installs via pip with its models included. |
-| PDF / DOCX | `pypdf` · `pdfplumber` · `python-docx` · `cryptography` (AES-encrypted PDFs) | Structure-aware extraction. |
-| Storage | Local filesystem in dev; Cloudflare R2 in production (same interface) | No R2 credentials in this environment. |
-| Testing | pytest · FastAPI `TestClient` · Playwright (end-to-end) | Domain tests are plain; application tests use hand-written in-memory fakes; API tests run against the real database. |
+| Area | Technology |
+|---|---|
+| Frontend | Next.js 15 · React 19 · TypeScript (strict) · pnpm |
+| Backend | Python 3.13 · FastAPI · Uvicorn · SQLAlchemy Core (raw `text()` SQL) |
+| Database | PostgreSQL 16 · `pgvector` (`vector(384)`) · Postgres full-text search |
+| Migrations | Drizzle ORM and Drizzle Kit (TypeScript) |
+| LLM | Google Gemini (`gemini-3.5-flash-lite`, with `gemini-3.1-flash-lite` as fallback) through the `openai` SDK |
+| Embeddings | `fastembed` on ONNX Runtime · `all-MiniLM-L6-v2` |
+| OCR | RapidOCR (PP-OCR models on ONNX Runtime, CPU) |
+| Document parsing | `pypdf` · `pdfplumber` · `python-docx` · `cryptography` (for AES-encrypted PDFs) · Pillow |
+| Authentication | `bcrypt` and SHA-256 session tokens (self-hosted) |
+| Testing | pytest · FastAPI `TestClient` · Playwright |
+| Deployment | Vercel (frontend) · Google Cloud Run (backend, Docker) |
 
-## Repository layout
+The backend has **no PyTorch dependency**. Moving embeddings and OCR to ONNX Runtime reduced the container image from about 1.7 GB to about 0.7 GB unpacked.
+
+## Repository structure
 
 ```
-/frontend         Next.js 15 — UI only. No database access, no API routes.
-/backend-python   FastAPI — the whole backend: auth + all CRUD (Firm, Client, Matter,
-                  Deadline, Notification, Template, Search) + AI (document ingestion
-                  and the chat RAG pipeline).
-/database         Drizzle schema + migrations. A CLI tool, not an application.
-/uploads          Local-dev file storage (gitignored).
-/tests            Playwright end-to-end tests (the 5 core UX journeys).
-/diagrams         Architecture / flow diagrams (PNG + editable SVG + generator).
-
-01-Charter-and-Discovery.md      Problem statement, users, scope.
-02-Requirements.md               REQ / NFR / BR / AC identifiers.
-03-UX-Product-Design.md          16 screens, information architecture, user journeys.
-04-Design-System.md              Visual tokens.
-05-System-Architecture.md        Services, modules (SD-00x), schema, API, auth flow.
-06-AI-Architecture.md            Ingestion + retrieval + grounding rules + failure modes.
-07-Build-Plan.md                 Versioned build history.
-08-Technology-Decision-Log.md    Every technology decision, dated, with the spike behind it.
-RAG-Pipeline-Development-History.md  The RAG component's evolution — every real bug and fix.
-CLAUDE.md                        Working conventions + a running list of stack gotchas.
+.
+├── frontend/                 Next.js app (UI only)
+│   ├── app/                  Routes: dashboard, clients, matters, search, notifications, account, firm, auth
+│   ├── components/           Shared UI components
+│   └── lib/api/              Backend client helpers
+├── backend-python/           FastAPI backend (auth, CRUD and AI)
+│   ├── app/
+│   │   ├── domain/           Business rules, chunking, citation verification
+│   │   ├── application/      Services and Protocol ports
+│   │   ├── infrastructure/   Persistence, LLM, embeddings, OCR, storage, rate limiting
+│   │   └── web/              API routers and the composition root
+│   ├── tests/                pytest suite: domain, application, infrastructure, web
+│   └── Dockerfile            Production image (Cloud Run)
+├── database/                 Drizzle schema, migrations and seed templates
+├── tests/                    Playwright end-to-end tests
+├── diagrams/                 Architecture diagrams (PNG, SVG and generator scripts)
+├── docker-compose.yml        Local PostgreSQL 16 with pgvector
+└── 01–08 *.md                Design documents (see Documentation)
 ```
 
 ## Getting started
 
 ### Prerequisites
 
-- **Docker** (for PostgreSQL + `pgvector`)
-- **Node.js 20+** and **pnpm** (`npm i -g pnpm`)
-- **Python 3.13**
-- An **OpenAI API key** (`gpt-4o-mini` access) — the only paid dependency
+- [Docker](https://www.docker.com/), to run PostgreSQL with `pgvector`
+- [Node.js](https://nodejs.org/) 20 or later, and [pnpm](https://pnpm.io/) (`npm install -g pnpm`)
+- [Python](https://www.python.org/) 3.13
+- A **Google Gemini API key**. The free tier from [Google AI Studio](https://aistudio.google.com/) is enough for development.
 
-### 1. Database
+> [!WARNING]
+> Google may use prompts sent on the Gemini free tier to improve its products. Use sample documents only, never real client data.
+
+### 1. Clone the repository
 
 ```bash
-# from the repo root
-docker compose up -d                       # starts Postgres 16 + pgvector on :5432
-
-# enable the vector extension (once)
-docker compose exec postgres psql -U legal_ai -d legal_ai_assistant \
-  -c "CREATE EXTENSION IF NOT EXISTS vector;"
-
-cd database
-pnpm install
-# .env.local must contain:
-#   DATABASE_URL=postgresql://legal_ai:legal_ai_dev_password@localhost:5432/legal_ai_assistant
-pnpm db:migrate                            # apply all migrations
-psql postgresql://legal_ai:legal_ai_dev_password@localhost:5432/legal_ai_assistant \
-  -f seed-templates.sql                    # seed the system draft templates
-# optional: pnpm db:studio                 # Drizzle Studio GUI
+git clone https://github.com/<your-username>/legal-ai-assistant.git
+cd legal-ai-assistant
 ```
 
-### 2. Backend (`:8080`)
+### 2. Start the database
+
+```bash
+docker compose up -d        # PostgreSQL 16 with pgvector, bound to 127.0.0.1:5432
+
+# Enable the vector extension (once)
+docker compose exec postgres psql -U legal_ai -d legal_ai_assistant \
+  -c "CREATE EXTENSION IF NOT EXISTS vector;"
+```
+
+### 3. Apply migrations and seed templates
+
+```bash
+cd database
+pnpm install
+echo "DATABASE_URL=postgresql://legal_ai:legal_ai_dev_password@localhost:5432/legal_ai_assistant" > .env.local
+pnpm db:migrate
+
+# Seed the built-in draft templates
+docker compose exec -T postgres psql -U legal_ai -d legal_ai_assistant < seed-templates.sql
+```
+
+### 4. Start the backend (port 8080)
 
 ```bash
 cd backend-python
 python -m venv .venv
-source .venv/Scripts/activate          # Windows;  source .venv/bin/activate on macOS/Linux
+source .venv/bin/activate          # Windows (Git Bash): source .venv/Scripts/activate
+pip install -r requirements.txt
 
-pip install -r requirements.txt        # no PyTorch — embeddings and OCR run on ONNX Runtime
-
-# secrets — GOOGLE_API_KEY (free Gemini key from aistudio.google.com) has no default and must be set
-cat > .env <<'EOF'
-GOOGLE_API_KEY=...
-# Everything else has a working default: DATABASE_URL, STORAGE_DIR, EMBEDDING_MODEL_NAME,
-# LLM_CHAT_MODELS (gemini-3.5-flash-lite,gemini-3.1-flash-lite — tried in order, next one on a 429),
-# LLM_BASE_URL (Gemini's OpenAI-compatible endpoint), FRONTEND_ORIGIN (http://localhost:3000),
-# SECURE_COOKIES (true iff FRONTEND_ORIGIN is https), MAX_UPLOAD_BYTES (25 MB), MAX_JSON_BODY_BYTES (1 MB),
-# RATE_LIMIT_ENABLED (true), EXPOSE_API_DOCS (false — /docs + /openapi.json), EXPOSE_INTERNAL_AI_ROUTES (false),
-# TRUSTED_PROXY_SECRET (unset — in production set it to the same random value as the frontend's
-# BACKEND_PROXY_SECRET, so per-IP rate limits can't be dodged with a forged X-Forwarded-For)
-EOF
+echo "GOOGLE_API_KEY=your-key-here" > .env
 
 uvicorn app.main:app --port 8080 --reload
 ```
 
-Settings live in `app/infrastructure/config.py`. The first chat/ingestion request loads the embedding model; on first use it downloads the ONNX `all-MiniLM-L6-v2` (~87 MB) into `backend-python/.model-cache/` (`EMBEDDING_CACHE_DIR`). The OCR models ship inside the `rapidocr` package. An hourly Deadline-reminder scan starts with the server (first run 60 s after startup).
+The first ingestion or chat request downloads the embedding model (about 87 MB) into `backend-python/.model-cache/`. The OCR models ship inside the `rapidocr` package. The hourly deadline-reminder scan starts with the server.
 
-### 3. Frontend (`:3000`)
+### 5. Start the frontend (port 3000)
 
 ```bash
 cd frontend
 pnpm install
-cp .env.local.example .env.local           # JAVA_API_URL + NEXT_PUBLIC_JAVA_API_URL → http://localhost:8080
+cp .env.local.example .env.local   # points the app at http://localhost:8080
 pnpm dev
 ```
 
-(The frontend's env vars and `javaFetch()` helper keep their historical "Java" names; they simply point at the backend on `:8080`.)
+Open **http://localhost:3000**. Register a firm, create a Client and a Matter, upload a document, and ask a question once it shows as ready.
 
-In production also set `BACKEND_PROXY_SECRET` on the frontend (server-only — never `NEXT_PUBLIC_`) and the same value as `TRUSTED_PROXY_SECRET` on the backend, e.g. from `openssl rand -hex 32`. `middleware.ts` and `javaFetch()` send it so the backend believes the visitor IP they forward. Not needed locally.
+> [!TIP]
+> On a machine with about 8 GB of RAM, start the frontend with a smaller heap: `NODE_OPTIONS="--max-old-space-size=512" pnpm dev`.
 
-Open **http://localhost:3000**, register a firm, create a Client and a Matter, upload a document, and ask a question once it's `ready`.
+### Common commands
 
-> **Low-RAM machines (~8 GB):** start the Next.js dev server with a constrained heap: `NODE_OPTIONS="--max-old-space-size=512" pnpm dev`.
-
-## Running the app
-
-| Task | Command | From |
+| Task | Command | Run from |
 |---|---|---|
-| Frontend dev server | `pnpm dev` | `/frontend` |
-| Type-check frontend | `pnpm typecheck` | `/frontend` |
-| Backend | `uvicorn app.main:app --port 8080 --reload` (in `.venv`) | `/backend-python` |
-| Generate a migration | `pnpm db:generate` | `/database` |
-| Apply migrations | `pnpm db:migrate` | `/database` |
-| Inspect data (GUI) | `pnpm db:studio` | `/database` |
+| Start the frontend | `pnpm dev` | `frontend/` |
+| Type-check the frontend | `pnpm typecheck` | `frontend/` |
+| Start the backend | `uvicorn app.main:app --port 8080 --reload` | `backend-python/` |
+| Run the backend tests | `pytest` | `backend-python/` |
+| Generate a migration | `pnpm db:generate` | `database/` |
+| Apply migrations | `pnpm db:migrate` | `database/` |
+| Browse the data | `pnpm db:studio` | `database/` |
+| Run the end-to-end tests | `pnpm test:e2e` | `tests/` |
+
+## Configuration
+
+### Backend (`backend-python/.env`)
+
+Settings are loaded in [`app/infrastructure/config.py`](backend-python/app/infrastructure/config.py). Only `GOOGLE_API_KEY` is required.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GOOGLE_API_KEY` | none (required) | Gemini API key |
+| `DATABASE_URL` | local Docker database | PostgreSQL connection string |
+| `LLM_CHAT_MODELS` | `gemini-3.5-flash-lite,gemini-3.1-flash-lite` | Models to try, in order; the next is used after a 429 |
+| `LLM_BASE_URL` | Gemini's OpenAI-compatible endpoint | LLM API base URL |
+| `STORAGE_DIR` | `<repo>/uploads` | Where uploaded files are stored |
+| `EMBEDDING_CACHE_DIR` | `backend-python/.model-cache` | Embedding model cache |
+| `FRONTEND_ORIGIN` | `http://localhost:3000` | The only origin allowed by CORS |
+| `SECURE_COOKIES` | `true` when `FRONTEND_ORIGIN` uses HTTPS | Sets the `Secure` flag on the session cookie |
+| `MAX_UPLOAD_BYTES` | `26214400` (25 MB) | Upload size limit |
+| `MAX_JSON_BODY_BYTES` | `1048576` (1 MB) | JSON body size limit |
+| `RATE_LIMIT_ENABLED` | `true` | Turn off for local load or end-to-end runs |
+| `TRUSTED_PROXY_SECRET` | empty | Must match the frontend's `BACKEND_PROXY_SECRET` in production |
+| `EXPOSE_API_DOCS` | `false` | Serve `/docs` and `/openapi.json` (local debugging only) |
+| `EXPOSE_INTERNAL_AI_ROUTES` | `false` | Mount the unauthenticated ingestion and chat routes (debugging only) |
+
+### Frontend (`frontend/.env.local`)
+
+| Variable | Purpose |
+|---|---|
+| `JAVA_API_URL` | Backend URL for Server Components (server-side only) |
+| `NEXT_PUBLIC_JAVA_API_URL` | Backend URL for client components |
+| `BACKEND_PROXY_SECRET` | Production only; server-side only. Same value as the backend's `TRUSTED_PROXY_SECRET` (for example, from `openssl rand -hex 32`). |
+
+The `JAVA_` prefix is left over from the earlier Spring Boot backend. These variables point at the Python backend.
 
 ## Testing
 
 ```bash
-# Backend — domain / application / infrastructure / web (pytest; Postgres must be running)
-cd backend-python && source .venv/Scripts/activate && pytest
+# Backend: domain, application, infrastructure and web tests (PostgreSQL must be running)
+cd backend-python && pytest
 
-# End-to-end — the 5 core UX journeys (Playwright), all services live
+# End-to-end: Playwright, with the frontend and backend running
 cd tests
 pnpm install
 pnpm exec playwright install
 pnpm test:e2e
 ```
 
-Testing conventions ([`CLAUDE.md §2`](CLAUDE.md)): every business rule (BR-001–008) has at least one test proving it is *enforced*; every API endpoint has a happy-path test and a cross-firm isolation test (a foreign record returns 404, not 403); AI answers are asserted on **structural properties** (a citation exists and resolves to a real document; the "not found" path is taken when nothing clears the threshold), never on exact text.
+The backend has more than 300 pytest tests, organised to mirror `app/`:
 
-## Project status
+- **Domain tests** are plain unit tests of the business rules.
+- **Application tests** use hand-written in-memory fakes that implement the Protocol ports, rather than mocks.
+- **API tests** use FastAPI's `TestClient` against a real PostgreSQL database. Ingestion is replaced by a recorder, so no model is loaded.
 
-Built and verified end-to-end (`07-Build-Plan.md`):
+The testing rules:
 
-- **V0.1** Walking skeleton — self-hosted auth, Client round-trip
-- **V0.2** Clients & Matters
-- **V0.3** Document ingestion (OCR + chunk + embed)
-- **V0.4** AI Chat (hybrid retrieval + grounded generation + citation verification)
-- **V0.5** Deadlines & Notifications
-- **V0.6** Cross-entity Search
-- **V0.8** Draft Generation *(V0.7 firm-invites deferred)*
+- Every business rule (BR-001 to BR-009) has at least one test proving that it is enforced.
+- Every API endpoint has a happy-path test and a cross-firm isolation test, which expects `404`.
+- AI answers are never checked against exact text, because they aren't deterministic. Tests check structure instead: a citation exists and points to a real document, a below-threshold question never reaches the LLM, and an unverifiable citation is removed or regenerated.
 
-The RAG pipeline has since had eight documented rounds of real-bug fixes and architecture changes (`RAG-Pipeline-Development-History.md`), including: a full chunking rebuild after page numbers turned out to be chunk indices; a chunk-size correction after the embedding model was found to be silently truncating most of the corpus; DOCX- and PDF-adaptive structure detection; exact-match retrieval for numbered identifiers; vision captioning of embedded diagrams; and raising the full-context cap from 150K to 400K characters against a real API spike, with a `full_context` transparency signal added end-to-end.
+## Deployment
 
-**Not built (deliberately deferred, not forgotten):** message queue for ingestion retry (BullMQ/Redis), Cloudflare R2 storage, deployment (Railway), an ANN index on the embedding column, a cross-encoder reranker, a map-reduce path for unbounded corpora, Tier-2 image Q&A (persisted image bytes + live per-image calls), firm invites (V0.7), and email delivery for reminders (Resend).
+The project is set up for:
+
+- **Frontend on Vercel.** The browser calls `/api` on the frontend's own origin, and a rewrite in `next.config.ts` forwards it to the backend. This keeps the session cookie first-party.
+- **Backend on Google Cloud Run.** It is built from [`backend-python/Dockerfile`](backend-python/Dockerfile) on `python:3.13-slim`. The embedding and OCR models are downloaded at build time, so a cold start doesn't fetch them.
+
+For production:
+
+- Set `FRONTEND_ORIGIN` to the deployed frontend URL.
+- Set `TRUSTED_PROXY_SECRET` on the backend and `BACKEND_PROXY_SECRET` on the frontend to the same random value.
+- Point `DATABASE_URL` at a PostgreSQL 16 instance with `pgvector`.
+
+> [!NOTE]
+> The `/api` rewrite in `next.config.ts` is fixed when the frontend is **built**, while Server Components read `JAVA_API_URL` when it **runs**. Set both to the same backend URL, or every page will redirect to the login screen.
+
+## Project status and roadmap
+
+The build history is in [`07-Build-Plan.md`](07-Build-Plan.md).
+
+| Version | Scope | Status |
+|---|---|---|
+| V0.1 | Walking skeleton: self-hosted authentication and the first Client round trip | ✅ Done |
+| V0.2 | Clients and Matters | ✅ Done |
+| V0.3 | Document ingestion: extraction, OCR, chunking, embedding | ✅ Done |
+| V0.4 | AI chat: hybrid retrieval, grounded generation, citation verification | ✅ Done |
+| V0.5 | Deadlines and notifications | ✅ Done |
+| V0.6 | Search across Clients and Matters | ✅ Done |
+| V0.7 | Firm invitations | ⏸️ Deferred |
+| V0.8 | Draft generation | ✅ Done |
+| — | Backend consolidated from Java to Python; PyTorch removed; LLM moved to Gemini; security hardening | ✅ Done |
+
+Planned, not yet built:
+
+- [ ] Cloudflare R2 storage (the `StorageService` interface is ready for it)
+- [ ] A job queue for ingestion retries
+- [ ] OCR for scanned, image-only PDFs
+- [ ] An approximate-nearest-neighbour index on the embedding column, and a cross-encoder reranker
+- [ ] A map-reduce path for very large Matters
+- [ ] Email delivery for deadline reminders
+- [ ] Real DOCX and PDF output for generated drafts
+- [ ] Firm invitations (V0.7)
+- [ ] A formal evaluation set for the RAG pipeline
 
 ## Known limitations
 
-Honest, and traceable to code:
+- **Scanned, image-only PDFs are not ingested.** They have no text layer, so the Document ends as `failed`. Standalone image uploads are OCR'd.
+- **Citation checking is not fact-checking.** `verify_citations()` confirms that each factual sentence cites a chunk that was actually retrieved. It does not confirm that the chunk supports the claim. The right description is "grounded in retrieved evidence", not "free of hallucinations".
+- **Cross-references are not followed.** A line such as "see Section 8.2" is not resolved to that section.
+- **Answers are not streamed.** The typing effect is an animation over a complete response.
+- **Broad questions about very large Matters (over about 400K characters) are best effort.** The answer says when this applies (`full_context = false`).
+- **Latency:** questions that send the whole Matter to the model have taken 10 to 15 seconds; narrow questions take 2 to 7 seconds.
+- **Gemini free-tier limits:** each model allows about 250K input tokens per minute, so a few full-context questions in a row on a large Matter can be rate-limited.
+- **Rate limits are kept in memory per instance.** With several Cloud Run instances, each instance has its own budget.
+- **Some Playwright specs predate the latest UI redesign** and need updated selectors.
+- **Generated drafts are plain text,** not DOCX or PDF.
 
-- **Scanned (image-only) PDFs are not ingested** — no text layer ⇒ the Document resolves to `failed`. Only standalone `image/*` uploads go through OCR.
-- **Validation is not fact-checking.** `verify_citations` checks that each factual sentence carries a marker resolving to a retrieved chunk — not that the *claim* is entailed by the *cited text*. There is no independent fact-checking model and no external truth source. "Grounded in retrieved evidence" — not "hallucination-free."
-- **Cross-references inside a document are not followed.** "See Section 8.2" is not resolved (there is no clause-level identifier column). Heading-breadcrumb matching and disclosed approximate section-name matching *are* implemented.
-- **The answer reveal is a client-side typing animation over a single response payload** — not token streaming.
-- **Broad questions on very large Matters (> ~400K chars) are best-effort**, not complete — and the answer says so (`full_context = False`).
-- **Latency:** whole-document (full-context) calls have been measured at 10–15.5 s, over the 8 s p95 target; narrow questions stay 2–7 s.
-- **No formal evaluation harness** — verification is unit tests, live manual testing, and the Playwright journeys.
-- **The Playwright specs in `/tests/e2e` predate the latest UI redesign** — they target selectors (e.g. `#document-upload-input`) the current UI no longer renders, so they fail before reaching any backend behavior until they're updated.
-- Draft generation renders **plain text**, not real DOCX/PDF.
+## Documentation
 
-## Design documentation
+The numbered documents at the repository root are the design record:
 
-The `NN-*.md` files at the repo root are the living design record. Start with [`01-Charter-and-Discovery.md`](01-Charter-and-Discovery.md) for the problem, [`05-System-Architecture.md`](05-System-Architecture.md) for the system, and [`06-AI-Architecture.md`](06-AI-Architecture.md) + [`RAG-Pipeline-Development-History.md`](RAG-Pipeline-Development-History.md) for the RAG design and its evolution. [`CLAUDE.md`](CLAUDE.md) holds the working conventions and a running list of stack gotchas.
+| Document | Contents |
+|---|---|
+| [`01-Charter-and-Discovery.md`](01-Charter-and-Discovery.md) | Problem statement, users and scope |
+| [`02-Requirements.md`](02-Requirements.md) | Functional and non-functional requirements, business rules (BR-xxx), acceptance criteria |
+| [`03-UX-Product-Design.md`](03-UX-Product-Design.md) | 16 screens, information architecture, user journeys |
+| [`04-Design-System.md`](04-Design-System.md) | Typography, colour and component tokens |
+| [`05-System-Architecture.md`](05-System-Architecture.md) | Modules, schema, API and authentication flow |
+| [`06-AI-Architecture.md`](06-AI-Architecture.md) | Ingestion, retrieval, grounding rules and failure modes |
+| [`07-Build-Plan.md`](07-Build-Plan.md) | Versioned build history |
+| [`08-Technology-Decision-Log.md`](08-Technology-Decision-Log.md) | Each technology decision, dated, with the experiment behind it |
+| [`RAG-Pipeline-Development-History.md`](RAG-Pipeline-Development-History.md) | How the RAG pipeline evolved, including each real bug and fix |
+| [`CLAUDE.md`](CLAUDE.md) | Coding conventions and a running list of known pitfalls |
 
-## License & disclaimer
+## License and disclaimer
 
-No license file is included yet — until one is added, all rights are reserved by the author. Add a `LICENSE` before any external use or contribution.
+This repository doesn't include a license yet, so all rights are reserved by the author. Add a `LICENSE` file before accepting outside contributions or allowing reuse.
 
-This is a portfolio / learning project. It is **not** a production legal system, does **not** provide legal advice, and makes no guarantee of accuracy or completeness. Do not rely on it for real casework.
+This is a portfolio and learning project. It is **not** a production legal system, it does **not** provide legal advice, and it makes no guarantee of accuracy or completeness. Don't rely on it for real casework.
