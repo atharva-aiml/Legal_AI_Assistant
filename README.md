@@ -23,7 +23,7 @@ The grounding rules are enforced in code, not left to a prompt:
 > This is a portfolio project. It is a working, tested, end-to-end build, but it is **not** a production legal system and does **not** provide legal advice. See [Known limitations](#known-limitations).
 
 <p align="center">
-  <img src="diagrams/01_high_level_architecture.png" alt="High-level architecture of the Legal AI Assistant" width="880">
+  <img src="diagram_refined/diagrams/01_system_architecture.jpg" alt="High-level architecture: a Next.js frontend, one FastAPI backend with the AI module in-process, PostgreSQL with pgvector, object storage and the Gemini API" width="880">
 </p>
 
 ---
@@ -97,13 +97,9 @@ web/             FastAPI routers, error shapes, the composition root.
 Ingestion runs in a background thread, so the upload response doesn't wait for it. Chat is synchronous, because the user is waiting for the answer. There is no message queue yet. That is a deliberate scope decision, and every failure still ends in a visible `Document.status`.
 
 > [!NOTE]
-> Until November 2026, authentication and CRUD ran in a separate Spring Boot service that called the Python AI service over HTTP. It was ported to Python with response-for-response parity, as recorded in [`08-Technology-Decision-Log.md`](08-Technology-Decision-Log.md). Some diagrams in [`diagrams/`](diagrams/) still show the earlier three-service layout.
+> Until November 2026, authentication and CRUD ran in a separate Spring Boot service that called the Python AI service over HTTP. It was ported to Python with response-for-response parity, as recorded in [`08-Technology-Decision-Log.md`](08-Technology-Decision-Log.md).
 
-<p align="center">
-  <img src="diagrams/04_query_processing_architecture.png" alt="Query processing: two regimes chosen by corpus size" width="880">
-</p>
-
-More diagrams (PNG plus editable SVG) are in [`diagrams/`](diagrams/). They cover ingestion, retrieval, chunking, citations, the data model, context-window management and the end-to-end user journey.
+The diagrams in this README are in [`diagram_refined/diagrams/`](diagram_refined/diagrams/) (JPG plus editable SVG). The older, more detailed set in [`diagrams/`](diagrams/) also covers chunking, citations, the data model, context-window management and the user journey. Some of those still show the earlier three-service layout.
 
 ## The RAG pipeline
 
@@ -112,6 +108,10 @@ The full design is in [`06-AI-Architecture.md`](06-AI-Architecture.md), and its 
 ### Ingestion
 
 `IngestionService.ingest()` runs fetch → extract → chunk → embed → store, and always ends with the Document in `ready` or `failed`.
+
+<p align="center">
+  <img src="diagram_refined/diagrams/02_document_ingestion.jpg" alt="Document ingestion: upload, API, background worker, extract structure, enrich images, chunk, label, embed and index, ending in Ready or Failed" width="880">
+</p>
 
 - **Extraction** depends on the file type.
   - **PDF** (`pdfplumber` and `pypdf`): font metrics per character determine heading levels; tables are detected and excluded from the prose pass; real page numbers are kept. Embedded images are deduplicated by content hash and assigned to the pages that actually draw them.
@@ -125,6 +125,10 @@ The full design is in [`06-AI-Architecture.md`](06-AI-Architecture.md), and its 
 
 In `ChatService`:
 
+<p align="center">
+  <img src="diagram_refined/diagrams/03_query_retrieval.jpg" alt="Query pipeline: small cases send every chunk to the model; large cases use exact-ID match plus vector and keyword search merged with RRF behind a relevance gate" width="880">
+</p>
+
 1. If the Matter has no `ready` Document, the API returns HTTP 422 instead of an answer.
 2. **Corpus of 400,000 characters or fewer:** every chunk is sent to the model, with no ranking and no threshold (`full_context = true`).
 3. **Larger corpus:** hybrid retrieval.
@@ -134,6 +138,10 @@ In `ChatService`:
    - If nothing clears the threshold and there is no exact hit, the model is not called and the fixed `NOT_FOUND` reply is returned.
 
 ### Generation and grounding
+
+<p align="center">
+  <img src="diagram_refined/diagrams/04_generation_grounding.jpg" alt="Generation and grounding: Gemini drafts an answer, each sentence's citation is checked, uncited sentences are dropped, one regeneration is allowed, and a citation gate blocks uncited answers from being saved" width="880">
+</p>
 
 - The model is Google Gemini, called through its OpenAI-compatible endpoint with the `openai` SDK, at `temperature = 0`. The system prompt requires citations, and each context passage is labelled with its real `(Page N)`, `(Section: "…")` or `(Table N)`. If one model hits its rate limit (HTTP 429), the next model in `LLM_CHAT_MODELS` is tried.
 - `verify_citations()` (a pure function) splits the answer into sentences and removes any factual sentence whose `[n]` marker doesn't point to a chunk retrieved for this question. If anything was removed, the answer is regenerated once. If that still fails, the cleaned answer is kept with a visible note about the gap.
